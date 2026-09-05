@@ -19,7 +19,7 @@ Set-Location -LiteralPath $PSScriptRoot
 
 # The version is written here once. version_info.txt must agree with it, or
 # step 1 stops the build.
-$Version = "1.0.0"
+$Version = "1.1.0"
 
 # Everything the build produces stays inside the repository unless the caller
 # says otherwise, so a clone builds without knowing anything about the machine

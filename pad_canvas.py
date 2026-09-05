@@ -13,7 +13,10 @@ below was sampled off the picture, so the two can be put side by side and
 compared. What the canvas adds to the picture is the part a picture cannot
 have: a press lights the control that was pressed, the two sticks lean where
 the real ones are being held, and every control carries its count -- the four
-readout bars on the bar itself, the rest on a chip beside them.
+readout bars on the bar itself, the rest on a chip beside them. It also lets
+the picture wear: a control is tinted along its own colour by how hard it has
+been leaned on relative to the rest of the pad, so a glance says which half
+of the pad this player lives on before a single number has been read.
 
 The shell, the shoulder and everything scored into them never change between
 frames, so they are painted once into a backdrop pixmap when the projection
@@ -238,6 +241,57 @@ CALLOUT_HALO = QColor(255, 255, 255, 238)
 PRESSED = _c("#D8F6EC")
 PRESS_GLOW = QColor(120, 235, 205)
 
+# --- Wear: how hard a control has been leaned on ---------------------------
+# The picture is one flat mint family from end to end, which is right for a
+# picture and wrong for a counter: after a fortnight the triggers have tens
+# of thousands of presses on them and the View button has forty, and nothing
+# on the pad says so. So every counted control is moved along a wear axis --
+# and moved in its own colour rather than towards someone else's, because a
+# pad whose buttons had been repainted five different shades would not be
+# this pad any more. A control that is being used keeps its hue and gains
+# saturation; one that is not gives its colour up and lifts a little towards
+# the shell, the way a moulding that has never been touched still carries its
+# mould release. Both are multiplied through the whole gradient, so the lit
+# arc across the top of a button stays the brightest thing on it however far
+# the button has travelled, and the moulding never flattens into a swatch.
+#
+# The middle of the pad's own range is left at exactly the tone the reference
+# was sampled at. That is the part that keeps the picture: the wear fans out
+# from it in both directions instead of replacing it, so a pad in ordinary
+# use still reads as the pad in the photograph, with the busy end sunk into
+# deeper teal and the idle end gone quiet.
+WEAR_WARM = (0.30, 0.34)      # (brightness given up, saturation gained), at full use
+WEAR_COOL = (0.05, 0.70)      # (brightness lifted, saturation given up), when idle
+WEAR_RIM = 0.62               # a moulding's rim follows it, but not the whole way
+# A chip is a tenth the size of the control it belongs to and is the thing
+# the eye actually goes to for a number, so it says the same thing louder.
+CHIP_WARM = (0.40, 0.46)
+CHIP_COOL = (0.42, 0.86)
+CHIP_PRESENCE = 0.60          # how far an idle chip's leader fades back
+# How far a limb of the cross may be lifted above the tone the cross is
+# drawn in. The four directions share one moulding with no seam between
+# them, so the difference between them has to be laid on as light.
+LIMB_WEAR = 128
+
+# What a count is measured against: the pad's own range, anchored at the
+# quietest counted control and the busiest. Measuring against zero instead --
+# which is what a keyboard does, because most of a keyboard really is never
+# touched -- would bunch a pad up at one end, since every control on one gets
+# used and the difference worth showing is between a lot and a great deal.
+#
+# The fan then closes again on the two occasions it would be lying. A pad
+# whose controls are all within a factor of two of each other has nothing to
+# tell apart, and one with forty presses on it has nothing to tell it with:
+# three presses of B against twelve of A is the same ratio as three thousand
+# against twelve thousand and means nothing like as much. So the fan opens
+# with the spread, and with the pad filling up.
+WEAR_FULL_RANGE = math.log(12.0)   # busiest over quietest, for the whole fan
+WEAR_CONFIDENT = 600               # presses on the pad, for the whole fan
+WEAR_RESCALE = 0.05                # range drift that costs a full repaint
+
+LEGEND_COOL = QColor(46, 88, 81, 240)   # ink for a legend on a bleached ground
+INK_FLIP = 0.80                         # the ground it stops being white on
+
 # Type sizes, in pad units, measured off the picture.
 BAR_TYPE = 0.176
 FACE_TYPE = 0.320
@@ -276,6 +330,27 @@ def _stops(gradient, stops, colour=None, amount: float = 0.0, alpha: float = 1.0
             shifted.setAlpha(round(tone.alpha() * alpha))
         gradient.setColorAt(position, shifted)
     return gradient
+
+
+def _worn(tone: QColor, wear: float, warm: tuple[float, float],
+          cool: tuple[float, float]) -> QColor:
+    """One tone moved along the wear axis, without leaving its own colour."""
+    hue, sat, val, alpha = tone.getHsvF()
+    grey = hue < 0.0        # nothing to enrich and nothing to give up
+    if grey:
+        hue = 0.0
+    if wear >= 0.0:
+        drop, gain = warm
+        val *= 1.0 - drop * wear
+        if not grey:
+            sat = min(1.0, sat + gain * wear)
+    else:
+        lift, loss = cool
+        val += (1.0 - val) * lift * -wear
+        sat *= 1.0 - loss * -wear
+    shifted = QColor.fromHsvF(hue, max(0.0, min(1.0, sat)), max(0.0, min(1.0, val)))
+    shifted.setAlphaF(alpha)
+    return shifted
 
 
 def _vertical(bounds: QRectF, stops, colour=None, amount: float = 0.0,
@@ -351,6 +426,10 @@ class GamepadCanvas(DeviceCanvas):
         self._pebbles: tuple[tuple[QPointF, float], ...] = ()
         self._knurls: dict[str, QPainterPath] = {}
         self._fonts: dict[tuple[str, int], QFont] = {}
+        # The pad's own count range, as the last frame painted it, and the
+        # gradients already shifted to sit on it.
+        self._scale: tuple[float, float, float] | None = None
+        self._tones: dict[tuple, tuple] = {}
         self.set_layout(DEFAULT_MODEL)
 
     # -- state -------------------------------------------------------------
@@ -372,6 +451,7 @@ class GamepadCanvas(DeviceCanvas):
         self._draw_order = self._controls
         self._peak_cache = None
         self._heat_cache.clear()
+        self._scale = None
         self._rebuild_projection()
         self.update()
 
@@ -395,6 +475,109 @@ class GamepadCanvas(DeviceCanvas):
 
     def _counted_ids(self):
         return [e.element_id for e in self.layout_spec.elements if e.counted]
+
+    # -- wear --------------------------------------------------------------
+
+    def _wear_scale(self) -> tuple[float, float, float]:
+        """The log range this pad's counts span, and how far to fan across it.
+
+        Measured off the store rather than kept in step with it: there are
+        seventeen counted controls on the busiest model, so working this out
+        again costs less than deciding whether the last answer went stale.
+
+        The one control left out of it is the guide button where a model
+        draws it as the moulded sphere, which is black plastic in the picture
+        and stays black however hard it is leaned on. It is usually also the
+        least-pressed thing on the pad, and anchoring the idle end of the fan
+        to a control that cannot show it would spend the range on nothing.
+        """
+        used = [
+            count
+            for count in (
+                self.stats.count(element.element_id)
+                for element in self.layout_spec.elements
+                if element.counted and element.kind != "guide"
+            )
+            if count > 0
+        ]
+        if len(used) < 2:
+            return 0.0, 0.0, 0.0
+        low, high = math.log1p(min(used)), math.log1p(max(used))
+        span = high - low
+        if span <= 0.0:
+            return low, high, 0.0
+        fan = min(1.0, span / WEAR_FULL_RANGE)
+        fan *= min(1.0, math.log1p(sum(used)) / math.log1p(WEAR_CONFIDENT))
+        return low, high, fan
+
+    def _scale_now(self) -> tuple[float, float, float]:
+        if self._scale is None:
+            self._scale = self._wear_scale()
+        return self._scale
+
+    def _wear(self, element: PadElement) -> float:
+        """Where a control sits between idle (-1) and hardest-used (+1).
+
+        Zero is the tone the picture has. A control nothing reports, and a
+        pad nothing has been recorded on yet, both sit there.
+        """
+        if not element.counted:
+            return 0.0
+        low, high, fan = self._scale_now()
+        if fan <= 0.0:
+            return 0.0
+        count = self.stats.count(element.element_id)
+        if count <= 0:
+            return -1.0
+        place = (math.log1p(count) - low) / (high - low)
+        return max(-1.0, min(1.0, (place - 0.5) * 2.0 * fan))
+
+    def pulse(self, key_id: str) -> None:
+        # Every control is coloured against the pad's range, so a press can
+        # change the tone of controls it did not touch. Repainting all of
+        # them for every press would throw the partial repaint away; letting
+        # them drift would put two controls of the same count in two
+        # different colours. So the range is watched, and the whole pad is
+        # redrawn only once it has moved far enough to be seen.
+        before = self._scale
+        self._scale = None
+        super().pulse(key_id)
+        if before is not None and any(
+            abs(was - now) > WEAR_RESCALE for was, now in zip(before, self._scale_now())
+        ):
+            self.redraw_caps()
+
+    def _heated(self, stops, wear: float, warm, cool):
+        """One gradient shifted along the wear axis, cached per tone."""
+        if wear == 0.0:
+            return stops
+        key = (id(stops), round(wear * 48.0), warm, cool)
+        cached = self._tones.get(key)
+        if cached is None:
+            cached = tuple(
+                (position, _worn(tone, wear, warm, cool)) for position, tone in stops
+            )
+            self._tones[key] = cached
+        return cached
+
+    def _worn_stops(self, stops, wear: float):
+        """A moulding's own gradient, at the wear the control is carrying."""
+        return self._heated(stops, wear, WEAR_WARM, WEAR_COOL)
+
+    @staticmethod
+    def _ground(stops) -> QColor:
+        """The tone a gradient is showing where a legend sits on it."""
+        return min(stops, key=lambda stop: abs(stop[0] - 0.55))[1]
+
+    def _ink(self, stops) -> QColor:
+        """Legend ink that keeps its footing as a control bleaches.
+
+        White is the picture's own answer and stays it everywhere the picture
+        uses it. Only a ground that has lifted clear out of the mint -- a
+        chip on an idle control, which fades much further than a moulding is
+        allowed to -- is given the same ink cut in dark instead.
+        """
+        return LEGEND if self._luminance(self._ground(stops)) < INK_FLIP else LEGEND_COOL
 
     # -- geometry ----------------------------------------------------------
 
@@ -891,6 +1074,9 @@ class GamepadCanvas(DeviceCanvas):
     def paintEvent(self, event) -> None:  # noqa: N802
         caps = self.caps_to_redraw(event)
         region = caps if caps is not None else self._light_region
+        # One reading of the range for the whole frame, so two controls
+        # painted in the same pass are never weighed against two ranges.
+        self._scale = None
         painter = QPainter(self)
         painter.setRenderHint(QPainter.RenderHint.Antialiasing)
         if self._backdrop is None or self._backdrop.devicePixelRatio() != (
@@ -968,31 +1154,36 @@ class GamepadCanvas(DeviceCanvas):
         painter.setPen(Qt.PenStyle.NoPen)
 
     def _moulding(self, painter: QPainter, path: QPainterPath, stops,
-                  glow: float, sink: float) -> QRectF:
+                  glow: float, sink: float, wear: float = 0.0) -> QRectF:
         """Fill one raised control, and rim it top and bottom."""
         depth = max(1.4, self._u(0.022)) * (1.0 - 0.6 * sink)
         self._seat(painter, path, depth)
         self._glow(painter, path, glow)
         bounds = path.boundingRect()
-        painter.setBrush(_vertical(bounds, stops, PRESSED, glow * 0.72))
-        painter.setPen(QPen(QBrush(_vertical(bounds, RIM_STOPS, PRESSED, glow * 0.6)),
+        body = self._worn_stops(stops, wear)
+        rim = self._worn_stops(RIM_STOPS, wear * WEAR_RIM)
+        painter.setBrush(_vertical(bounds, body, PRESSED, glow * 0.72))
+        painter.setPen(QPen(QBrush(_vertical(bounds, rim, PRESSED, glow * 0.6)),
                             max(1.0, self._u(0.011))))
         painter.drawPath(path)
         return bounds
 
     def _draw_face(self, painter: QPainter, element: PadElement) -> None:
         glow, sink = self._press(element.element_id)
+        wear = self._wear(element)
         path = self._path(element.outline)
-        bounds = self._moulding(painter, path, FACE_STOPS, glow, sink)
+        bounds = self._moulding(painter, path, FACE_STOPS, glow, sink, wear)
         self._legend(painter, element.glyph or element.label, bounds,
                      FACE_TYPE if element.width > 0.5 else MINOR_TYPE,
-                     QFont.Weight.Medium)
+                     QFont.Weight.Medium,
+                     self._ink(self._worn_stops(FACE_STOPS, wear)))
 
     def _draw_small(self, painter: QPainter, element: PadElement) -> None:
         glow, sink = self._press(element.element_id)
+        wear = self._wear(element)
         path = self._path(element.outline)
-        bounds = self._moulding(painter, path, SMALL_STOPS, glow, sink)
-        self._draw_icon(painter, element.glyph, bounds)
+        bounds = self._moulding(painter, path, SMALL_STOPS, glow, sink, wear)
+        self._draw_icon(painter, element.glyph, bounds, wear)
 
     def _draw_bar(self, painter: QPainter, element: PadElement) -> None:
         """One readout bar: its name at the left end, its count at the right.
@@ -1002,15 +1193,16 @@ class GamepadCanvas(DeviceCanvas):
         other count on the pad is hung beside its control instead.
         """
         glow, sink = self._press(element.element_id)
+        wear = self._wear(element)
         path = self._path(element.outline)
-        bounds = self._moulding(painter, path, BAR_STOPS, glow, sink)
+        bounds = self._moulding(painter, path, BAR_STOPS, glow, sink, wear)
         count = self.stats.count(element.element_id)
         text = written(count)
         inset = self._u(0.135)
         room = QRectF(bounds.left() + inset, bounds.top(),
                       bounds.width() - inset * 2, bounds.height())
         painter.setFont(self._font(BAR_TYPE, QFont.Weight.Medium))
-        painter.setPen(LEGEND)
+        painter.setPen(self._ink(self._worn_stops(BAR_STOPS, wear)))
         painter.drawText(room, Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter,
                          element.label)
         painter.setFont(self._font(BAR_TYPE, QFont.Weight.Normal))
@@ -1032,15 +1224,24 @@ class GamepadCanvas(DeviceCanvas):
             return
         chip, dot, join = shape
         glow, _ = self._press(element.element_id)
+        wear = self._wear(element)
+        stops = self._heated(SMALL_STOPS, wear, CHIP_WARM, CHIP_COOL)
+        # The leader comes forward with the chip it carries, so a pad read at
+        # a glance is a handful of dark chips on strong lines and a scatter of
+        # pale ones on faint ones, rather than twelve of equal weight.
+        line = QColor(CALLOUT_LINE)
+        line.setAlpha(round(CALLOUT_LINE.alpha()
+                            * (CHIP_PRESENCE
+                               + (1.0 - CHIP_PRESENCE) * (wear + 1.0) * 0.5)))
 
-        pen = QPen(CALLOUT_LINE, max(1.0, self._u(CALLOUT_PEN)))
+        pen = QPen(line, max(1.0, self._u(CALLOUT_PEN)))
         pen.setCapStyle(Qt.PenCapStyle.RoundCap)
         pen.setJoinStyle(Qt.PenJoinStyle.RoundJoin)
         painter.setPen(pen)
         painter.setBrush(Qt.BrushStyle.NoBrush)
         painter.drawPath(self._callout_leader(element, chip, dot, join))
         painter.setPen(Qt.PenStyle.NoPen)
-        painter.setBrush(CALLOUT_LINE)
+        painter.setBrush(line)
         spot = max(1.2, self._u(CALLOUT_DOT))
         painter.drawEllipse(dot, spot, spot)
 
@@ -1051,10 +1252,10 @@ class GamepadCanvas(DeviceCanvas):
         painter.setBrush(Qt.BrushStyle.NoBrush)
         painter.drawPath(stadium)
         painter.setPen(Qt.PenStyle.NoPen)
-        painter.setBrush(_vertical(chip, SMALL_STOPS, PRESSED, glow * 0.72))
+        painter.setBrush(_vertical(chip, stops, PRESSED, glow * 0.72))
         painter.drawPath(stadium)
         painter.setFont(self._callout_font())
-        painter.setPen(LEGEND)
+        painter.setPen(self._ink(stops))
         painter.drawText(chip, Qt.AlignmentFlag.AlignCenter, text)
 
     def _draw_guide(self, painter: QPainter, element: PadElement) -> None:
@@ -1152,8 +1353,15 @@ class GamepadCanvas(DeviceCanvas):
         """
         live = max((self._press(arm.element_id)[0] for arm in self._arms), default=0.0)
         sunk = max((self._press(arm.element_id)[1] for arm in self._arms), default=0.0)
+        # The cross is moulded at the tone of its least-used direction and the
+        # other three are lifted off it, because there is no seam here for
+        # four tones to meet along: the difference between two directions has
+        # to arrive as light pooled at their ends, exactly the way a press
+        # arrives, or it would draw an edge the moulding does not have.
+        worn = {arm.element_id: self._wear(arm) for arm in self._arms}
+        floor = min(worn.values(), default=0.0)
         path = self._path(element.outline)
-        self._moulding(painter, path, CROSS_STOPS, 0.0, sunk)
+        self._moulding(painter, path, CROSS_STOPS, 0.0, sunk, floor)
         # The cross carries a hard dark rim the round buttons do not: it is
         # the one moulding on the pad with a wall standing up round its face.
         painter.setBrush(Qt.BrushStyle.NoBrush)
@@ -1162,6 +1370,18 @@ class GamepadCanvas(DeviceCanvas):
         painter.setPen(QPen(QColor(255, 255, 255, 120), max(1.0, self._u(0.013))))
         painter.drawPath(path.translated(0.0, max(1.0, self._u(0.017))))
         painter.setPen(Qt.PenStyle.NoPen)
+
+        lifted = [(arm, worn[arm.element_id] - floor) for arm in self._arms]
+        if any(above > 0.02 for _, above in lifted):
+            painter.save()
+            painter.setClipPath(path)
+            painter.setPen(Qt.PenStyle.NoPen)
+            for arm, above in lifted:
+                if above <= 0.02:
+                    continue
+                painter.setBrush(self._limb_wear(arm, above))
+                painter.drawPath(self._path(arm.outline))
+            painter.restore()
 
         if live > 0.0:
             painter.save()
@@ -1177,7 +1397,22 @@ class GamepadCanvas(DeviceCanvas):
             self._glow(painter, path, live)
 
         for arm in self._arms:
-            self._draw_chevron(painter, arm)
+            self._draw_chevron(painter, arm, worn[arm.element_id])
+
+    def _limb_wear(self, arm: PadElement, above: float) -> QRadialGradient:
+        """How much deeper one direction sits than the cross it is cut into."""
+        tip = self._at(arm.x, arm.y)
+        reach = self._u(max(arm.width, arm.height)) * 1.6
+        tint = QRadialGradient(tip, reach)
+        deep = QColor(_worn(self._ground(CROSS_STOPS), 1.0, WEAR_WARM, WEAR_COOL))
+        deep.setAlpha(round(LIMB_WEAR * min(1.0, above * 0.62)))
+        faded = QColor(deep)
+        faded.setAlpha(0)
+        tint.setColorAt(0.0, deep)
+        tint.setColorAt(0.60, QColor(deep.red(), deep.green(), deep.blue(),
+                                     round(deep.alpha() * 0.42)))
+        tint.setColorAt(1.0, faded)
+        return tint
 
     def _limb_tint(self, arm: PadElement, glow: float) -> QRadialGradient:
         """The light a pressed direction throws, brightest at its own end."""
@@ -1194,7 +1429,8 @@ class GamepadCanvas(DeviceCanvas):
         tint.setColorAt(1.0, cool)
         return tint
 
-    def _draw_chevron(self, painter: QPainter, arm: PadElement) -> None:
+    def _draw_chevron(self, painter: QPainter, arm: PadElement,
+                      wear: float = 0.0) -> None:
         """The arrow cut into one limb of the cross."""
         span = self._u(min(arm.width, arm.height)) * 0.29
         if span < 2.0:
@@ -1219,7 +1455,7 @@ class GamepadCanvas(DeviceCanvas):
             tip.y() - along[1] * span + across[1] * span,
         )
         painter.setBrush(Qt.BrushStyle.NoBrush)
-        painter.setPen(QPen(GLYPH_INK, max(1.0, span * 0.22),
+        painter.setPen(QPen(self._glyph_ink(wear), max(1.0, span * 0.22),
                             Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap,
                             Qt.PenJoinStyle.RoundJoin))
         painter.drawPath(stroke)
@@ -1234,6 +1470,7 @@ class GamepadCanvas(DeviceCanvas):
         having a camera position at all.
         """
         glow, sink = self._press(element.element_id)
+        wear = self._wear(element)
         (wx, wy, wr, _), flange, cap = element.rings
         dx, dy = self._deflection(element)
         drop = max(1.4, self._u(0.020)) * (1.0 - 0.6 * sink)
@@ -1278,7 +1515,8 @@ class GamepadCanvas(DeviceCanvas):
         bounds = flange_path.boundingRect()
         painter.setBrush(QColor(64, 100, 94, 52))
         painter.drawPath(flange_path.translated(0.0, drop * 0.7))
-        painter.setBrush(_vertical(bounds, FLANGE_STOPS, PRESSED, glow * 0.6))
+        painter.setBrush(_vertical(bounds, self._worn_stops(FLANGE_STOPS, wear),
+                                   PRESSED, glow * 0.6))
         painter.drawPath(flange_path)
         self._draw_knurl(painter, element.element_id, flange_path,
                          self._u(base_x), self._u(base_y + sit))
@@ -1287,7 +1525,8 @@ class GamepadCanvas(DeviceCanvas):
         cap_bounds = cap_path.boundingRect()
         painter.setBrush(QColor(64, 100, 94, 64))
         painter.drawPath(cap_path.translated(0.0, drop * 0.9))
-        painter.setBrush(_vertical(cap_bounds, CAP_STOPS, PRESSED, glow * 0.7))
+        cap_stops = self._worn_stops(CAP_STOPS, wear)
+        painter.setBrush(_vertical(cap_bounds, cap_stops, PRESSED, glow * 0.7))
         painter.drawPath(cap_path)
         # The dish scooped out of the cap: a hair of light along its near lip.
         painter.setBrush(Qt.BrushStyle.NoBrush)
@@ -1296,7 +1535,7 @@ class GamepadCanvas(DeviceCanvas):
         painter.setPen(Qt.PenStyle.NoPen)
         painter.restore()
         self._legend(painter, element.label, cap_bounds, STICK_TYPE,
-                     QFont.Weight.Medium)
+                     QFont.Weight.Medium, self._ink(cap_stops))
 
     def _scatter_knurl(self, flange) -> QPainterPath:
         """The milled grip round a stick, as one path laid out at rest.
@@ -1386,7 +1625,8 @@ class GamepadCanvas(DeviceCanvas):
         return cached
 
     def _legend(self, painter: QPainter, text: str, bounds: QRectF,
-                size: float, weight: QFont.Weight) -> None:
+                size: float, weight: QFont.Weight,
+                ink: QColor | None = None) -> None:
         if not text or bounds.width() < 8:
             return
         font = self._font(size, weight)
@@ -1396,16 +1636,30 @@ class GamepadCanvas(DeviceCanvas):
             font.setPixelSize(font.pixelSize() - 1)
             metrics = QFontMetricsF(font)
         painter.setFont(font)
-        painter.setPen(LEGEND)
+        painter.setPen(ink if ink is not None else LEGEND)
         painter.drawText(bounds, Qt.AlignmentFlag.AlignCenter, text)
 
-    def _draw_icon(self, painter: QPainter, glyph: str, bounds: QRectF) -> None:
+    def _glyph_ink(self, wear: float) -> QColor:
+        """The mark cut into a control, kept clear of the tone it is cut into.
+
+        The picture cuts every arrow and icon in the same dark green, which
+        works on the tone the picture has. A control that has darkened past
+        that has to give the mark some of the light back, or it fills in.
+        """
+        if wear <= 0.0:
+            return GLYPH_INK
+        ink = mix(GLYPH_INK, WHITE, wear * 0.62)
+        ink.setAlpha(GLYPH_INK.alpha())
+        return ink
+
+    def _draw_icon(self, painter: QPainter, glyph: str, bounds: QRectF,
+                   wear: float = 0.0) -> None:
         """The view, menu, minus and plus marks, drawn rather than typeset."""
         centre = bounds.center()
         reach = min(bounds.width(), bounds.height()) * 0.30
         width = max(1.2, reach * 0.20)
         painter.setBrush(Qt.BrushStyle.NoBrush)
-        painter.setPen(QPen(GLYPH_INK, width, Qt.PenStyle.SolidLine,
+        painter.setPen(QPen(self._glyph_ink(wear), width, Qt.PenStyle.SolidLine,
                             Qt.PenCapStyle.RoundCap, Qt.PenJoinStyle.RoundJoin))
         if glyph == "menu":
             for share in (-0.62, 0.0, 0.62):

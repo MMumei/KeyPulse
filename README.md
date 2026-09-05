@@ -47,7 +47,9 @@ SmartScreen will warn about the unsigned binary. That is expected; see
 * **Four controller models** — Xbox, DualSense, Switch Pro, and a plain wired
   XInput pad — each with its own button arrangement.
 * **A heat colour per keycap** with the press count printed on it, so the keys
-  you lean on are obvious at a glance.
+  you lean on are obvious at a glance. The controller says the same thing more
+  quietly: a control gains saturation as it is leaned on and gives it up as it
+  is not, with the middle of the pad's own range left exactly as drawn.
 * **Optional RGB lighting** modelled on per-switch backlighting: a rainbow wave
   under the keycaps, a white flash on each press. Off by default, and it stops
   drawing entirely when off or minimised, so it costs no CPU.
