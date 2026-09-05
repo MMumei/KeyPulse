@@ -14,7 +14,7 @@ VSVersionInfo(
       StringTable(
         u'080404B0',
         [StringStruct(u'CompanyName', u'KeyPulse'),
-         StringStruct(u'FileDescription', u'KeyPulse - 3D Keyboard and Gamepad Statistics'),
+         StringStruct(u'FileDescription', u'KeyPulse'),
          StringStruct(u'FileVersion', u'1.1.0'),
          StringStruct(u'InternalName', u'KeyPulse'),
          StringStruct(u'OriginalFilename', u'KeyPulse.exe'),
