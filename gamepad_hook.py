@@ -1,13 +1,6 @@
 from __future__ import annotations
 
-"""XInput polling for the controller view.
-
-Windows has no low-level hook for gamepads the way it has for keyboards, so a
-pad has to be asked for its state instead. This thread polls the slot a
-controller is plugged into at 125 Hz and reports edges only, which is what the
-counters and the canvas both want; the analogue sticks are reported as
-positions, purely so the on-screen sticks can lean the same way.
-"""
+"""Poll XInput for button transitions and stick positions."""
 
 import ctypes
 import threading
@@ -19,11 +12,10 @@ from typing import Callable
 ERROR_SUCCESS = 0
 MAX_SLOTS = 4
 
-# XInput's own dead zones, so a resting stick reads as centred.
+# XInput dead zones in raw axis units.
 LEFT_DEADZONE = 7849
 RIGHT_DEADZONE = 8689
-# A trigger is a 0-255 axis; press and release at different points so a finger
-# resting on the edge does not chatter.
+# Separate thresholds prevent repeated presses near the trigger boundary.
 TRIGGER_PRESS = 40
 TRIGGER_RELEASE = 22
 
@@ -63,13 +55,7 @@ class XINPUT_STATE(ctypes.Structure):
 
 
 def _load_xinput():
-    """The newest XInput present, plus its undocumented Guide-aware entry.
-
-    ``XInputGetState`` masks the Guide button off; ordinal 100 is the same
-    call without that mask and has shipped in every version since 1.3. Fall
-    back to the documented export when it is missing, and simply never see
-    a Guide press there.
-    """
+    """Prefer ordinal 100 for Guide support. XInputGetState masks that button."""
     for name in ("XInput1_4.dll", "XInput1_3.dll", "XInput9_1_0.dll"):
         try:
             library = ctypes.WinDLL(name)
@@ -89,7 +75,7 @@ def _load_xinput():
 
 
 def deaden(value: int, deadzone: int) -> float:
-    """A thumbstick axis as -1.0 .. 1.0, with the dead zone taken out."""
+    """Map the active range of a stick axis to [-1, 1]."""
     magnitude = abs(value)
     if magnitude <= deadzone:
         return 0.0
@@ -99,11 +85,10 @@ def deaden(value: int, deadzone: int) -> float:
 
 
 class GamepadHook(threading.Thread):
-    """Polls the first connected pad and reports button edges and stick travel.
+    """Track the first connected controller and report button changes.
 
-    ``on_axes`` is handed ``(left_x, left_y, right_x, right_y)`` with y already
-    flipped to point the way the screen does, and only when it actually moves.
-    ``on_connection`` reports the slot number, or -1 once every pad is gone.
+    on_axes receives (left_x, left_y, right_x, right_y) in screen coordinates.
+    on_connection receives the slot index or -1 on disconnect.
     """
 
     def __init__(
@@ -118,20 +103,17 @@ class GamepadHook(threading.Thread):
         self.on_release = on_release
         self.on_axes = on_axes
         self.on_connection = on_connection
-        # English, and put into words by the window that shows it.
+        # The UI translates errors before formatting them.
         self.error: str | None = None
         self.error_params: dict = {}
         self.slot = -1
         self.runtime = ""
         self._library = None
-        # Not _stop: Thread already uses that name internally, and shadowing
-        # it breaks join().
+        # Thread.join() needs the inherited _stop method.
         self._stopping = threading.Event()
         self._ready = threading.Event()
         self._held: set[str] = set()
         self._axes = (0.0, 0.0, 0.0, 0.0)
-
-    # -- lifecycle ---------------------------------------------------------
 
     def wait_until_ready(self, timeout: float = 2.0) -> bool:
         self._ready.wait(timeout)
@@ -140,11 +122,8 @@ class GamepadHook(threading.Thread):
     def stop(self) -> None:
         self._stopping.set()
 
-    # -- polling -----------------------------------------------------------
-
     def run(self) -> None:
-        # Held on the instance so the DLL outlives the entry point taken out
-        # of it, whatever ctypes does with its own references.
+        # Keep the DLL loaded while get_state is in use.
         self._library, get_state, self.runtime = _load_xinput()
         if get_state is None:
             self.error = "No XInput runtime was found, so controllers cannot be read."
@@ -155,8 +134,7 @@ class GamepadHook(threading.Thread):
         state = XINPUT_STATE()
         slot = -1
         packet = -1
-        # Polling an empty slot is slow enough to matter, so an unplugged pad
-        # is looked for a few times a second rather than every frame.
+        # Scan empty slots once a second.
         next_scan = 0.0
         while not self._stopping.is_set():
             now = time.monotonic()
@@ -205,8 +183,7 @@ class GamepadHook(threading.Thread):
             self.on_release(name)
         self._held = held
 
-        # Rounded, so the last bit of noise on a resting stick does not wake
-        # the canvas up a hundred times a second.
+        # Ignore small axis fluctuations between polls.
         self._push_axes((
             round(deaden(pad.sThumbLX, LEFT_DEADZONE), 3),
             round(-deaden(pad.sThumbLY, LEFT_DEADZONE), 3),

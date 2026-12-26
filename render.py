@@ -1,12 +1,6 @@
 from __future__ import annotations
 
-"""The bits the keyboard and the controller draw themselves with.
-
-Both views are the same idea: a solid lying on a desk, lit from above and to
-the left, seen through one shared camera, with a heat-coloured cap per input
-and a legend on top of it. Everything that does not depend on which device is
-on screen lives here, so the two canvases only describe their own geometry.
-"""
+"""Shared projection, colour scales, animation and repaint logic for both devices."""
 
 import math
 import time
@@ -34,8 +28,7 @@ WHITE = QColor("#FFFFFF")
 ZOOM_MIN = 60
 ZOOM_MAX = 230
 
-# A single analogous ramp (pale mint -> teal -> deep teal) keeps the heat map
-# in the same colour family as the rest of the interface.
+# Keyboard heat scale, from pale mint to dark teal.
 IDLE_CAP = QColor("#EDF2F0")
 ACTIVE_CAP = QColor("#8CF0D8")
 CAP_SHADE = QColor("#5E706B")
@@ -48,7 +41,7 @@ HEAT_STOPS = (
     (1.00, QColor("#15806F")),
 )
 
-# --- Scene geometry, in key units (1.0 == one 1u keycap pitch) --------------
+# Scene dimensions use the pitch of a standard key as one unit.
 PITCH_DEG = 51.0          # camera elevation above the deck plane
 CAMERA_DISTANCE = 25.0    # smaller == stronger perspective
 CAP_HEIGHT = 0.48         # keycap height above the plate
@@ -57,40 +50,25 @@ WELL_DROP = 0.08          # how deep the key well is recessed
 DECK_PAD_X = 0.36
 DECK_PAD_TOP = 0.42
 DECK_PAD_BOTTOM = 0.32
-CANVAS_PAD = 26           # breathing room around the projected chassis
-GROUND_PAD = 22           # extra room for the contact shadow and light spill
+CANVAS_PAD = 26           # margin around the projected chassis
+GROUND_PAD = 22           # shadow and light spill
 PULSE_SECONDS = 0.38
 SINK_SECONDS = 0.11
 
-# --- Backlighting ----------------------------------------------------------
-# A spectrum wave travelling across the board, the way every mainstream
-# per-key board ships out of the box. The light is the only place full
-# saturation is allowed: caps, cards and chrome all stay on the mint ramp, so
-# the heat map is never competing with the lighting for the same colours.
-WAVE_STOPS = 13           # gradient stops one wave is sampled at
-WAVE_SPREAD = 0.78        # how much of the hue circle fits across the board
+# RGB wave settings
+WAVE_STOPS = 13           # gradient stops per wave
+WAVE_SPREAD = 0.78        # hue range across the keyboard
 WAVE_SATURATION = 0.74
-# All of the light belongs around the switches: an LED lives under each one
-# and there is none anywhere else, so the plate between the blocks keeps the
-# colour it is moulded in.
-LIGHT_RIM = 118           # the pool right at the foot of a cap
-STRIKE_SECONDS = 0.30     # how long a key stays lit white after it is hit
+# Limit the glow to the area around each switch.
+LIGHT_RIM = 118           # opacity of the innermost lighting pass
+STRIKE_SECONDS = 0.30     # flash duration after a press
 
-# Per-face shading of a keycap, indexed by the edge of the top face the flank
-# hangs from: 0 back, 1 right, 2 front, 3 left. The light sits above and to
-# the left, so the left flank stays the brightest one.
+# Shading follows the top face edges in back, right, front, left order.
 FACE_SHADE = (0.56, 0.40, 0.48, 0.24)
 
 
 def compact_number(value: int) -> str:
-    """A count short enough for a card, in the units its language counts in.
-
-    English groups digits in threes and so shortens with K, M and B. Chinese
-    groups them in fours and shortens with 万 and 亿, which is the whole
-    reason this is not one format string with a suffix table hung off it:
-    330.0K is a number a Chinese reader has to convert before it means
-    anything, and 33.0万 is the same number already converted.
-    """
+    """Abbreviate summary counts with K, M, B in English and 万, 亿 in Chinese."""
     if language() == CHINESE:
         if value < 10_000:
             return f"{value:,}"
@@ -106,19 +84,12 @@ def compact_number(value: int) -> str:
     return f"{value / 1_000_000_000:.1f}B"
 
 
-# Where a count stops being written out and starts being shortened. One rule
-# for the whole app: the same total has to look the same whichever device is
-# on screen, and a keycap is the tightest room any of them has to print in.
+# Keyboard and controller labels share the same abbreviation threshold.
 WRITTEN_OUT_BELOW = 10_000
 
 
 def written(count: int) -> str:
-    """A count as a device prints it on itself.
-
-    Written out while it is short enough to be, shortened once it is not --
-    which in Chinese is the same threshold either way, because that is exactly
-    where 万 begins.
-    """
+    """Format a count for a keycap or button label."""
     return compact_number(count) if count >= WRITTEN_OUT_BELOW else f"{count:,}"
 
 
@@ -147,9 +118,8 @@ def signed_area(points: Sequence[QPointF]) -> float:
 
 
 def faces_camera(quad: Sequence[QPointF]) -> bool:
-    # Side quads are built as [top_a, top_b, base_b, base_a]. In screen space
-    # (y pointing down) only the faces turned towards the viewer wind
-    # counter-clockwise, which the shoelace sum reports as negative.
+    # With y increasing downwards, a visible side quad ordered top_a, top_b, base_b,
+    # base_a has a negative signed area.
     return signed_area(quad) < 0.0
 
 
@@ -163,11 +133,7 @@ def _corner_ratio(point: QPointF, neighbour: QPointF, radius: float) -> float:
 
 
 def rounded_path(points: Sequence[QPointF], radius: float) -> QPainterPath:
-    """Round every corner by the same number of pixels.
-
-    Rounding by a fraction of each edge would blow the ends off a space bar
-    while barely touching a 1u cap, so the radius is absolute.
-    """
+    """Round corners with a fixed pixel radius across different key widths."""
     path = QPainterPath()
     if len(points) < 3:
         return path
@@ -186,12 +152,9 @@ def rounded_path(points: Sequence[QPointF], radius: float) -> QPainterPath:
 
 
 def inset_ring(points: Sequence[QPointF], distance: float) -> list[QPointF]:
-    """Walk a ring inwards along its own normals, by the same pixels everywhere.
+    """Offset vertices along adjacent edge normals to preserve concave corners.
 
-    Shrinking towards the centroid would fold a pad outline through itself
-    where the grips meet the shell; offsetting each vertex along the average
-    of its two edge normals holds even through those notches. A negative
-    distance pushes the ring outwards instead.
+    Positive distances inset the ring. Negative distances expand it.
     """
     count = len(points)
     result: list[QPointF] = []
@@ -215,7 +178,7 @@ def inset_ring(points: Sequence[QPointF], distance: float) -> list[QPointF]:
 
 
 def convex_hull(points: Sequence[QPointF]) -> list[QPointF]:
-    """The silhouette of a convex solid, from the corners of its two faces."""
+    """Find the silhouette of a convex solid from its face vertices."""
     ordered = sorted({(round(p.x(), 3), round(p.y(), 3)) for p in points})
     if len(ordered) < 3:
         return [QPointF(x, y) for x, y in ordered]
@@ -235,7 +198,7 @@ def convex_hull(points: Sequence[QPointF]) -> list[QPointF]:
 
 
 def ring_path(points: Sequence[QPointF]) -> QPainterPath:
-    """A closed path straight through an already-smooth ring of points."""
+    """Close a path through the supplied points without additional smoothing."""
     path = QPainterPath()
     if len(points) < 3:
         return path
@@ -247,12 +210,10 @@ def ring_path(points: Sequence[QPointF]) -> QPainterPath:
 
 
 class Projection:
-    """One-point perspective for a device lying on a desk.
+    """Project a device from key units into screen coordinates.
 
-    Scene space is ``(x right, y towards the viewer, z up from the plate)``
-    measured in key units. The camera looks down at ``PITCH_DEG`` from a
-    finite distance, so far rows land higher *and* narrower than near ones,
-    and every keycap away from the centre line shows one of its flanks.
+    The x axis points right, y towards the viewer and z up from the plate.
+    PITCH_DEG sets the camera elevation.
     """
 
     __slots__ = (
@@ -301,7 +262,7 @@ def unit_for_zoom(zoom: int) -> float:
 
 
 def frame_for(projection: Projection, samples: Iterable[tuple[float, float, float]]) -> tuple[QSize, QPointF]:
-    """Canvas size and drawing origin that hold every sampled scene point."""
+    """Compute a canvas size and origin enclosing the projected samples."""
     xs: list[float] = []
     ys: list[float] = []
     for x, y, z in samples:
@@ -318,12 +279,9 @@ def frame_for(projection: Projection, samples: Iterable[tuple[float, float, floa
 
 
 class DeviceCanvas(QWidget):
-    """Shared machinery: heat colours, the halo, pulses and clipped repaints.
+    """Base canvas for heat colours, lighting and partial repaints.
 
-    Subclasses own their geometry. They fill in ``layout_spec`` and
-    ``_draw_order``, answer ``_frame`` with the canvas the current zoom needs,
-    cache the screen rectangle of every moving part in ``_measure_regions``,
-    and paint in ``paintEvent``.
+    Subclasses supply geometry, measure damage regions and paint the device.
     """
 
     def __init__(self, stats, parent: QWidget | None = None) -> None:
@@ -337,22 +295,16 @@ class DeviceCanvas(QWidget):
         self._heat_cache: dict[int, QColor] = {}
         self._light_phase = 0.0
         self._wave_cache: tuple[QColor, ...] = ()
-        # Whether this device's own lighting is switched on. Off means the
-        # board is dark -- no wave, no halo, no strike -- and the light timer
-        # never runs, so an unlit board costs nothing between keystrokes.
+        # Disabling lighting also stops the animation timer.
         self.lighting = True
         self._projection = Projection(1.0, 1.0, unit_for_zoom(self.zoom))
         self._suspended = False
-        # Screen-space bookkeeping so a repaint can be clipped to the part of
-        # the scene that actually moved. A full frame costs tens of
-        # milliseconds, which is enough to stall a window drag on its own.
+        # Cache screen bounds for partial repaints.
         self._key_rects: tuple[QRect, ...] = ()
         self._key_rect_by_id: dict[str, QRect] = {}
         self._light_region = QRegion()
         self.canvas_size = QSize(1, 1)
-        # Which parts of the next frame have to be rebuilt. A lighting tick
-        # damages only the gaps between the caps, so it must not drag the caps
-        # -- by far the most expensive thing on the canvas -- along with it.
+        # Track cap damage separately so a lighting tick can repaint only the gaps.
         self._light_tick = False
         self._caps_pending = False
         self._cap_damage = QRegion()
@@ -365,11 +317,9 @@ class DeviceCanvas(QWidget):
         self._light_timer.setInterval(50)
         self._light_timer.timeout.connect(self._advance_lighting)
 
-        # Every paint fills its own clip rect, so Qt need not clear first.
+        # The paint handler fills the entire clip region.
         self.setAttribute(Qt.WidgetAttribute.WA_OpaquePaintEvent, True)
         self.setSizePolicy(QSizePolicy.Policy.Fixed, QSizePolicy.Policy.Fixed)
-
-    # -- geometry, filled in by the subclass --------------------------------
 
     def _frame(self, unit: float) -> tuple[QSize, QPointF]:
         raise NotImplementedError
@@ -379,8 +329,6 @@ class DeviceCanvas(QWidget):
 
     def _counted_ids(self) -> Iterable[str]:
         raise NotImplementedError
-
-    # -- state -------------------------------------------------------------
 
     def set_zoom(self, zoom: int) -> None:
         zoom = max(ZOOM_MIN, min(ZOOM_MAX, int(zoom)))
@@ -406,13 +354,13 @@ class DeviceCanvas(QWidget):
         return self._frame(unit_for_zoom(zoom))[0]
 
     def redraw_caps(self) -> None:
-        """Repaint everything, caps included, on the next frame."""
+        """Invalidate the full canvas, including the keycaps."""
         self._caps_pending = True
         self._cap_damage = QRegion(self.rect())
         self.update()
 
     def damage_cap(self, key_id: str) -> None:
-        """Repaint one input and the ground it lights, and nothing else."""
+        """Invalidate a control and its surrounding glow."""
         rect = self._key_rect_by_id.get(key_id)
         if rect is None:
             return
@@ -421,11 +369,8 @@ class DeviceCanvas(QWidget):
         self.update(rect)
 
     def caps_to_redraw(self, event) -> QRegion | None:
-        """Where this frame has to put caps down again, or None for nowhere.
-
-        Read once at the top of a paint, and it resets what it read: a frame
-        the light timer asked for gets None, one a keystroke asked for gets
-        just that key, and one Qt asked for itself gets whatever Qt exposed.
+        """Consume pending damage once per frame. Return None for a lighting-only
+        frame.
         """
         pending, damage, tick = self._caps_pending, self._cap_damage, self._light_tick
         self._caps_pending, self._cap_damage, self._light_tick = False, QRegion(), False
@@ -435,26 +380,15 @@ class DeviceCanvas(QWidget):
         return damage if not damage.isEmpty() else exposed
 
     def _owned_by_lighting(self, exposed: QRegion) -> bool:
-        """Whether a lighting frame may leave every cap where it already is.
+        """Check whether the entire exposed area lies within the lighting region.
 
-        A tick asks for the gaps between the caps and nothing else, but Qt
-        merges its own damage into the same frame -- a resize, a move inside
-        the scroll area, a plain expose -- and a swap of layout or zoom hands
-        it several of those in a row. Painting one of them as a lighting
-        frame would wipe the caps out of it and put nothing back, leaving a
-        board of bare light that no later tick ever repairs, since the ticks
-        that follow keep clear of the caps. So the shortcut is only taken
-        where the light actually reaches.
+        Qt may combine a lighting tick with a resize or expose event. In that case
+        the newly exposed caps also need painting.
         """
         return QRegion(exposed).subtracted(self._light_region).isEmpty()
 
     def _make_projection(self, unit: float) -> Projection:
-        """The camera this device is seen through, at the given key unit.
-
-        Shared by ``_frame`` and by the rebuild, so a subclass that wants its
-        own elevation -- a pad is looked at from higher up than a keyboard --
-        only has to say so once.
-        """
+        """Use the same camera for frame measurement and rendering."""
         return Projection(self.layout_spec.width, self.layout_spec.height, unit)
 
     def _rebuild_projection(self) -> None:
@@ -464,8 +398,7 @@ class DeviceCanvas(QWidget):
         projection.origin = origin
         self._projection = projection
         self._legend_fonts.clear()
-        # The widget is still the size the last projection left it, so what
-        # _measure_regions builds has to be sized from here, not from self.
+        # The widget still has the previous projection's dimensions.
         self.canvas_size = size
         self._measure_regions()
         self.setFixedSize(size)
@@ -473,11 +406,8 @@ class DeviceCanvas(QWidget):
         self._cap_damage = QRegion(QRect(0, 0, size.width(), size.height()))
 
     def pulse(self, key_id: str) -> None:
-        # Counts only ever grow, so the peak can be nudged instead of rescanned.
-        # Nudging it on every keystroke would rescale, and so repaint, the whole
-        # heat map for a colour shift nobody can see, so the busiest key is let
-        # run a little ahead of the peak before the board is redrawn; a count
-        # above the peak simply saturates at the top of the ramp.
+        # Allow a small overshoot at high counts to avoid rescaling the entire
+        # heatmap on every press.
         count = self.stats.count(key_id)
         peak = self._peak_cache
         rescaled = peak is not None and count > peak and (
@@ -487,9 +417,7 @@ class DeviceCanvas(QWidget):
             self._peak_cache = count
             self._heat_cache.clear()
         if not self.isVisible():
-            # A device the window is not showing -- the other half of the
-            # switch, or the whole window sitting in the tray -- keeps its
-            # counts and its heat scale current but has nothing to animate.
+            # Update the heat scale even while the canvas is hidden.
             return
         self._active[key_id] = time.monotonic()
         if not self._suspended and not self._animation.isActive():
@@ -500,20 +428,19 @@ class DeviceCanvas(QWidget):
             self.damage_cap(key_id)
 
     def refresh_counts(self) -> None:
-        """Re-read every count from the store, after it changed behind our back."""
+        """Reload counts after an external change to the store."""
         self._peak_cache = None
         self._heat_cache.clear()
         self.redraw_caps()
 
     def release(self, key_id: str) -> None:
-        # Keep a short afterglow so fast taps remain visible.
+        # Keep short taps visible.
         if key_id in self._active:
             self._active[key_id] = min(self._active[key_id], time.monotonic() - 0.04)
 
     def _animate(self) -> None:
         now = time.monotonic()
-        # Collect the rectangles before the expired keys are dropped: the last
-        # frame of a pulse still has to wipe the glow it leaves behind.
+        # Include expired pulses in the final repaint to clear their glow.
         region = QRegion()
         for key_id in self._active:
             rect = self._key_rect_by_id.get(key_id)
@@ -530,17 +457,14 @@ class DeviceCanvas(QWidget):
 
     def _advance_lighting(self) -> None:
         if not self.lighting or self._light_region.isEmpty():
-            # Nothing on this device changes colour -- a pad whose real
-            # counterpart ships unlit, say. Asking for a frame here would
-            # only leave the caps flag set for whoever paints next.
+            # Skip the tick when the model has no animated lights.
             return
         self._light_phase = (self._light_phase + 0.0094) % 1.0
         self._wave_cache = ()
         self._light_tick = True
         region = QRegion(self._light_region)
         for key_id in self._active:
-            # A struck input paints a ring on the plate around itself; the
-            # lighting has to bring it along or it would clip that ring.
+            # A press can light the plate beyond the normal wave region.
             rect = self._key_rect_by_id.get(key_id)
             if rect is not None:
                 region = region.united(QRegion(rect))
@@ -550,19 +474,17 @@ class DeviceCanvas(QWidget):
 
     def showEvent(self, event) -> None:  # noqa: N802
         super().showEvent(event)
-        # Qt paints an exposed widget without being asked, and that frame has
-        # to carry the caps whatever the light timer was in the middle of.
+        # A newly exposed canvas needs a full frame, even during an animation.
         self._caps_pending = True
         if self.lighting and not self._suspended:
             self._light_timer.start()
 
     def hideEvent(self, event) -> None:  # noqa: N802
-        # Nothing to shimmer while the window sits in the tray.
         self._light_timer.stop()
         super().hideEvent(event)
 
     def suspend(self) -> None:
-        """Hold the animations, for gestures that need the main thread."""
+        """Pause animation during interactive resizing or zooming."""
         self._suspended = True
         self._light_timer.stop()
         self._animation.stop()
@@ -575,8 +497,6 @@ class DeviceCanvas(QWidget):
             self._light_timer.start()
         if self._active and not self._animation.isActive():
             self._animation.start()
-
-    # -- colour ------------------------------------------------------------
 
     def _peak(self) -> int:
         if self._peak_cache is None:
@@ -592,7 +512,7 @@ class DeviceCanvas(QWidget):
         cached = self._heat_cache.get(count)
         if cached is not None:
             return cached
-        # Logarithmic scaling keeps both ordinary and very frequent keys distinguishable.
+        # Log scaling keeps smaller counts distinguishable near a large peak.
         strength = max(0.0, min(1.0, math.log1p(count) / math.log1p(peak)))
         color = HEAT_STOPS[-1][1]
         for index in range(len(HEAT_STOPS) - 1):
@@ -611,7 +531,7 @@ class DeviceCanvas(QWidget):
         return (0.299 * color.red() + 0.587 * color.green() + 0.114 * color.blue()) / 255.0
 
     def wave_color(self, position: float) -> QColor:
-        """The colour the wave is showing at ``position`` (0..1) right now."""
+        """Sample the current wave at a normalized position."""
         hue = (self._light_phase + position * WAVE_SPREAD) % 1.0
         return QColor.fromHsvF(hue, WAVE_SATURATION, 1.0)
 
@@ -630,8 +550,6 @@ class DeviceCanvas(QWidget):
             gradient.setColorAt(index / (WAVE_STOPS - 1), tinted)
         return gradient
 
-    # -- legends -----------------------------------------------------------
-
     def _draw_legend(
         self,
         painter: QPainter,
@@ -645,8 +563,7 @@ class DeviceCanvas(QWidget):
     ) -> None:
         if face.width() < 8 or face.height() < 8:
             return
-        # Legends flip to light type once the cap is dark enough that dark
-        # type would stop being readable.
+        # Use light text on dark keycaps.
         if self._luminance(cap) < 0.55:
             label_color = QColor(255, 255, 255, 246)
             count_color = QColor(255, 255, 255, 210)
@@ -657,9 +574,7 @@ class DeviceCanvas(QWidget):
         unit = self._projection.unit
 
         def fitted(area: QRectF, share: float) -> int:
-            # A cap is a wide box, so the key unit sets the type size; a
-            # bumper is a shallow one, and there the height has to, or the
-            # legend would spill over the edge of the face it belongs to.
+            # Short bumper labels are constrained by height.
             return max(6, min(int(unit * share), int(area.height() * 0.58)))
 
         if not show_count:
@@ -674,10 +589,7 @@ class DeviceCanvas(QWidget):
 
         count_text = written(count)
         if inline:
-            # A bumper is a long shallow bar. Stacking a name over a counter
-            # there would force it to be deep enough to look like a lozenge
-            # rather than the strip of moulding it is, so the two sit side by
-            # side instead and the bar keeps its real proportions.
+            # Place the label and count side by side on a shallow bumper.
             room = QRectF(face.left() + face.width() * 0.06, face.top(),
                           face.width() * 0.88, face.height())
             painter.setFont(self._legend_font(
@@ -723,12 +635,7 @@ class DeviceCanvas(QWidget):
     def _legend_font(
         self, key_id: str, role: str, text: str, size: int, weight: QFont.Weight, width: float
     ) -> QFont:
-        """The largest font at or below ``size`` whose ``text`` fits ``width``.
-
-        Measuring a string is one of the more expensive things a frame does,
-        and the answer only moves when the projection or the text does, so the
-        fitted font is memoised per key and dropped with the projection.
-        """
+        """Find the largest font that fits and cache it until the projection changes."""
         cache_key = (key_id, role, text)
         font = self._legend_fonts.get(cache_key)
         if font is not None:
@@ -738,7 +645,7 @@ class DeviceCanvas(QWidget):
             size -= 1
             font.setPointSize(size)
         if len(self._legend_fonts) > 2048:
-            # Counters keep minting new strings; start over rather than grow.
+            # Bound the cache as new count strings accumulate.
             self._legend_fonts.clear()
         self._legend_fonts[cache_key] = font
         return font

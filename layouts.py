@@ -78,7 +78,7 @@ def _standard_alpha(y0: float = 1.55) -> list[KeySpec]:
 
 
 def _function_row() -> list[KeySpec]:
-    """Esc, the twelve F keys in their three groups, and the three above Ins."""
+    """Return Esc, the three function key groups and the system keys."""
     return _row(0.0, [
         ("ESC", "Esc"), ("_", 0.55),
         ("F1", "F1"), ("F2", "F2"), ("F3", "F3"), ("F4", "F4"), ("_", 0.35),
@@ -109,13 +109,8 @@ def _numpad(x: float, y: float) -> list[KeySpec]:
     return keys
 
 
-# The four boards in the reference picture, in the order it numbers them.
-# Each one is the picture read row by row: which keys are on it, how wide they
-# are, and where the blocks sit relative to each other.
-
-
 def _full() -> KeyboardLayout:
-    """No. 1 -- full size: everything, numpad included."""
+    """Full-size keyboard with a numeric keypad."""
     keys = _function_row() + _standard_alpha()
     keys += _nav_cluster(17.45, 1.55)
     keys += _numpad(21.28, 1.55)
@@ -123,36 +118,18 @@ def _full() -> KeyboardLayout:
 
 
 def _tkl() -> KeyboardLayout:
-    """No. 2 -- the same board with the numpad cut off, 87 keys.
-
-    The function row keeps its three groups and its PrtSc / ScrLk / Pause,
-    and the navigation block keeps all six keys above the arrows: the picture
-    loses the numpad and nothing else.
-    """
+    """Tenkeyless layout with the full navigation cluster."""
     keys = _function_row() + _standard_alpha() + _nav_cluster(17.45, 1.55)
     return KeyboardLayout("tkl", "TKL 87", tuple(keys), 20.85, 7.20)
 
 
 def _sixty() -> KeyboardLayout:
-    """No. 3 -- 60%: the five letter rows and nothing around them.
-
-    No function row, no navigation block, no arrows. The bottom row is the
-    one the picture shows -- three modifiers, the space bar, four more -- and
-    every other row is the standard one at its standard width.
-    """
+    """Five rows of typing keys for the 60% layout."""
     return KeyboardLayout("60", "60%", tuple(_standard_alpha(0.0)), 17.02, 5.66)
 
 
 def _seventy_five() -> KeyboardLayout:
-    """No. 4 -- 75%: the function row kept, everything else pulled in tight.
-
-    The picture packs the navigation keys into a single column down the right
-    edge, one key on every row from the numbers to the Shift row. The arrows
-    are folded into the two rows below that: the up arrow at the end of the
-    Shift row with the column still to its right, and left, down and right
-    closing the bottom row, so the right edge stays straight the whole way
-    down. The right Shift is shortened and the Menu key dropped to pay for it.
-    """
+    """Compact function row, inset arrows and a single navigation column."""
     top = _row(0.0, [
         ("ESC", "Esc"), ("_", 0.18), ("F1", "F1"), ("F2", "F2"), ("F3", "F3"),
         ("F4", "F4"), ("F5", "F5"), ("F6", "F6"), ("F7", "F7"), ("F8", "F8"),
@@ -184,16 +161,10 @@ LAYOUTS = {
     for layout in (_full(), _tkl(), _sixty(), _seventy_five())
 }
 
-# The order the LAYOUT list offers them in: largest board first, down to the
-# smallest. It is a list of sizes, so it reads as one -- 104, 87, 83, 61 --
-# rather than in the order the reference picture happens to lay them out,
-# which put the 61-key board above the 83-key one.
+# List layouts by decreasing key count.
 LAYOUT_ORDER = ("full", "tkl", "75", "60")
 
-# Every key id that appears in any layout, mapped to the label the full-size
-# board uses for it, so the summary cards never have to rescan the layouts.
-# Read back to front so the full-size board, which is first in the list and
-# has every key on it, is the one whose label lands last and wins.
+# Visit the full-size layout last so its labels take precedence.
 KEY_LABELS: dict[str, str] = {
     key.key_id: key.label
     for layout_id in reversed(LAYOUT_ORDER)

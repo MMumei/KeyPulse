@@ -27,7 +27,7 @@ from storage import (
 from ui import MainWindow, app_icon
 
 
-# Plausible counts for --demo and for the screenshots used in the docs.
+# Sample counts for --demo and the documentation screenshots.
 DEMO_COUNTS: dict[str, int] = {
     "SPACE": 11329, "LCTRL": 9555, "BACKSPACE": 9382, "S": 4667,
     "TAB": 4311, "DOWN": 4148, "RIGHT": 4029, "ENTER": 3856,
@@ -42,7 +42,6 @@ DEMO_COUNTS: dict[str, int] = {
 }
 
 
-# The same, for a pad that has been played with for an evening or two.
 DEMO_PAD_COUNTS: dict[str, int] = {
     "FACE_DOWN": 3184, "FACE_RIGHT": 1276, "FACE_LEFT": 942, "FACE_UP": 611,
     "LT": 2870, "RT": 4402, "LB": 1533, "RB": 1988,
@@ -80,7 +79,6 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--screenshot", type=str)
     parser.add_argument("--demo", action="store_true")
     parser.add_argument("--no-hook", action="store_true")
-    # Which device a --screenshot run should capture, and in which size.
     parser.add_argument("--device", choices=(KEYBOARD_DEVICE, GAMEPAD_DEVICE))
     parser.add_argument("--layout", type=str)
     return parser.parse_args()
@@ -98,27 +96,20 @@ def main() -> int:
 
     if not args.screenshot:
         try:
-            # KeyPulse used to keep everything in a folder of its own on the D:
-            # drive rather than beside the program. Anyone starting this build
-            # over that one still has their counts and their settings sitting
-            # there, so they are brought home before either is read -- if they
-            # were not, the first start would look like a wipe.
+            # Import older settings before choosing the interface language.
             adopt_orphaned_state()
         except Exception:
-            # Nothing here is allowed to stop KeyPulse from starting; the worst
-            # case is the same first start it would have had anyway.
+            # Migration is optional. Startup can continue with local defaults.
             pass
 
-    # Settings are read before anything can go wrong, so even a box reporting
-    # a failed start speaks the language the window was last left in.
+    # Load the language before reporting startup errors.
     settings = SettingsStore(frozen=bool(args.screenshot))
     set_language(str(settings.get("language", ENGLISH)))
 
     try:
         ensure_data_dir()
     except DataFolderError as error:
-        # The sentence is ours and belongs in the chosen language; the reason
-        # under it comes from the OS, which has already picked its own.
+        # Preserve the OS error in its original language.
         QMessageBox.critical(
             None,
             tr("Startup Error"),
@@ -131,19 +122,12 @@ def main() -> int:
 
     if not args.screenshot:
         try:
-            # The archive is put in order before the window is built, so the
-            # wall opens with every picture on it rather than with the ones
-            # filed since the folder last moved. What is already home comes
-            # first: every build before the device folders wrote straight into
-            # snapshots/, and those runs are moved down into the folder of the
-            # device that filed them. Only then are the folders KeyPulse used
-            # to write to read, so a run that was in both places has already
-            # been filed under its own name and is not copied in beside itself.
+            # Sort local snapshots first so their filenames take precedence during
+            # import.
             file_loose_runs()
             adopt_orphaned_snapshots()
         except Exception:
-            # An archive that cannot be copied is still readable where it is.
-            # Nothing here is allowed to stop KeyPulse from starting.
+            # A failed import leaves the original files available.
             pass
 
     mutex = None if args.screenshot else acquire_single_instance()
@@ -155,14 +139,11 @@ def main() -> int:
         return 0
 
     if settings.first_run and not args.screenshot:
-        # Out of the box KeyPulse starts with Windows and counts in the
-        # background, which is the only way a first day's counts are the whole
-        # day's. It is written down here, once and only on the first start, so
-        # the switch in the header stays wherever the user leaves it.
+        # Only set the default once. Later launches must respect the user's choice.
         try:
             set_startup_enabled(True)
         except Exception:
-            # A locked-down registry is no reason not to start counting now.
+            # Windows policy may block registry writes.
             pass
         settings.save()
 
@@ -173,11 +154,7 @@ def main() -> int:
         stats.total = sum(DEMO_COUNTS.values())
         pad_stats.counts = dict(DEMO_PAD_COUNTS)
         pad_stats.total = sum(DEMO_PAD_COUNTS.values())
-    # The window opens on the keyboard every time, whichever device the switch
-    # was left on. Both are counted the whole time either way, so which one was
-    # last on screen is not a preference worth restoring: the keyboard is the
-    # device every machine has, and it is the one KeyPulse is opened to look
-    # at. A --screenshot run is the exception -- it is told what to shoot.
+    # Start on the keyboard unless --device selects another view.
     settings.values["device"] = args.device or KEYBOARD_DEVICE
     if args.layout:
         key = "gamepad_model" if settings.values.get("device") == GAMEPAD_DEVICE else "layout"
@@ -197,8 +174,7 @@ def main() -> int:
     hook = None
     pad_hook = None
     if not args.no_hook and not args.screenshot and sys.platform == "win32":
-        # The hook reports for itself once it knows, so nothing here waits on
-        # a clock that a slow machine can outrun.
+        # The hook reports readiness asynchronously through KeyboardBridge.
         hook = GlobalKeyboardHook(
             bridge.pressed.emit, bridge.released.emit, bridge.ready.emit
         )

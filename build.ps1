@@ -1,13 +1,7 @@
-# KeyPulse build script (Windows)
-#
-#   powershell -ExecutionPolicy Bypass -File .\build.ps1
-#
-# -NoPause    skip the "press enter" at the end (use this in CI)
-# -OutDir     where the release zip is written; default is .\release
-# -InstallTo  also drop the fresh exe into this folder -- the one you actually
-#             run KeyPulse from, which is where its stats.json lives. Nothing
-#             is copied anywhere unless you ask for it, so a clone of this
-#             repository builds without knowing about anybody's folders.
+# Build the Windows ZIP with PowerShell.
+# -NoPause skips the final prompt.
+# -OutDir sets the output directory (default: .\release).
+# -InstallTo also copies KeyPulse.exe to an existing folder.
 param(
     [switch]$NoPause,
     [string]$OutDir,
@@ -17,22 +11,17 @@ param(
 $ErrorActionPreference = "Stop"
 Set-Location -LiteralPath $PSScriptRoot
 
-# The version is written here once. version_info.txt must agree with it, or
-# step 1 stops the build.
+# Keep this version in sync with version_info.txt.
 $Version = "1.1.0"
 
-# Everything the build produces stays inside the repository unless the caller
-# says otherwise, so a clone builds without knowing anything about the machine
-# it was cloned onto. release/ is in .gitignore.
+# Stage the archive under TEMP before writing the ZIP.
 if (-not $OutDir) { $OutDir = Join-Path $PSScriptRoot "release" }
 $StageRoot = Join-Path $env:TEMP "KeyPulse_build_$Version"
 $WinStage  = Join-Path $StageRoot "KeyPulse_v$Version"
 $WinZip    = Join-Path $OutDir "KeyPulse_v${Version}_Windows_x64.zip"
 
 function New-Zip($SourceDir, $ZipPath) {
-    # .NET rather than Compress-Archive: Windows PowerShell 5.1's version
-    # writes backslashes as the path separator, which non-Windows unzip tools
-    # read as part of the file name.
+    # Compress-Archive on PowerShell 5.1 uses backslashes in ZIP entries.
     Remove-Item -LiteralPath $ZipPath -Force -ErrorAction SilentlyContinue
     Add-Type -AssemblyName System.IO.Compression.FileSystem
     [System.IO.Compression.ZipFile]::CreateFromDirectory(
@@ -83,7 +72,7 @@ Copy-Item ".\LICENSE"                  $WinStage -Force
 New-Zip $WinStage $WinZip
 Remove-Item -Recurse -Force $StageRoot
 
-# Before the cleanup below deletes dist\, since that is where the exe still is.
+# Copy the executable before removing dist.
 $Installed = $null
 if ($InstallTo) {
     if (-not (Test-Path -LiteralPath $InstallTo)) {
@@ -95,8 +84,7 @@ if ($InstallTo) {
 }
 
 Write-Host "[6/6] Cleaning up..." -ForegroundColor Cyan
-# Old version zips in the output folder are not this build's and only confuse
-# whoever goes looking for the one that was just made.
+# Remove older KeyPulse packages from the output directory.
 Get-ChildItem -LiteralPath $OutDir -Filter "KeyPulse_v*.zip" |
     Where-Object { $_.Name -notlike "*_v${Version}_*" } |
     ForEach-Object { Remove-Item -LiteralPath $_.FullName -Force; Write-Host "  removed old $($_.Name)" }

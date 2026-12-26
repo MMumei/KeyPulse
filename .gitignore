@@ -12,9 +12,7 @@ __pycache__/
 venv/
 env/
 
-# KeyPulse runtime data -- these are the user's own counts, never the repo's.
-# KeyPulse writes them beside the program, which during development is this
-# very folder, so they must stay out of every commit.
+# Local counts, preferences and snapshots
 stats.json
 settings.json
 snapshots/

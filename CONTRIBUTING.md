@@ -1,40 +1,42 @@
 # Contributing to KeyPulse
 
-Thanks for taking a look. Issues and pull requests are both welcome.
+## Bug reports
 
-## Reporting a bug
+Include your Windows and KeyPulse versions, how you started KeyPulse, the
+steps to reproduce the problem and the result you expected. The executable's
+Properties dialog lists the file version under Details. For a source checkout,
+see `version_info.txt`.
 
-Open an issue and include:
+For a counting or gallery issue, a small sample with invented counts is often
+enough. Check screenshots and JSON snippets for dates, file paths and personal
+usage data before posting. Report [security issues](SECURITY.md) privately.
 
-* what you did, what you expected, and what happened instead;
-* the KeyPulse version (Help is in the window header, or check
-  `version_info.txt`);
-* your Windows version;
-* if it concerns your counts or the gallery, the relevant part of `stats.json`
-  or of the snapshot's `.json`. **Read it before you paste it** — it holds
-  nothing but per-key counts, but it is your data and it is your call.
+## Development setup
 
-## Setting up
-
-Windows and Python 3.11+.
+Use Python 3.11 or later on Windows. Work in a separate checkout because
+KeyPulse reads and writes data next to the source files.
 
 ```powershell
-pip install -r requirements.txt
-$env:PYTHONPATH = $PWD
-python main.py --no-hook   # the window, without touching your real counts
+python -m venv .venv
+.\.venv\Scripts\Activate.ps1
+python -m pip install -r requirements.txt
+python main.py --no-hook
 ```
 
-`--no-hook` is worth getting into the habit of: it starts the window without
-installing the keyboard hook, so a development run cannot pollute your own
-statistics.
+`--no-hook` disables both input listeners. Startup migration, settings and
+saving still run. A first launch can also enable startup at sign-in. Keep
+`stats.json`, `settings.json` and `snapshots/` out of commits.
 
-**Watch where the data goes.** KeyPulse writes `stats.json`, `settings.json`
-and `snapshots/` *beside the program*, which when you run from source means
-this very folder. They are in `.gitignore`; never commit them.
+This command saves a TKL preview with sample counts.
 
-## Running the tests
+```powershell
+python main.py --demo --device keyboard --layout tkl --screenshot keyboard.png
+```
 
-All four suites, and all of them must pass before a build:
+## Tests
+
+Run these four suites from the repository root. The Qt tests use the offscreen
+platform. The build script runs the same suites before packaging.
 
 ```powershell
 $env:PYTHONPATH = $PWD
@@ -44,45 +46,34 @@ python tests\test_gallery.py
 python tests\test_i18n.py
 ```
 
-`build.ps1` runs them itself and refuses to build if any fail.
+## Source layout
 
-## House style
-
-The code has a voice; please match it rather than reformat around it.
-
-* **Comments explain *why*, not *what*.** The existing comments read like
-  someone telling you what went wrong last time and what the code does about
-  it. That is deliberate. A comment restating the line below it is noise.
-* Type hints on function signatures; `from __future__ import annotations` at
-  the top of every module.
-* Standard library, then PySide6, then local imports.
-* Keep lines within about 88 columns.
-* No new dependencies without discussing it in an issue first. The whole app
-  is PySide6 and the standard library, and that is a feature.
-
-## Two things that need care
-
-**The keyboard hook.** KeyPulse's promise is that it stores per-key counts and
-nothing else. A change that records the order of presses, per-press timestamps,
-the foreground window, or anything else that could reconstruct what someone
-typed will not be merged. If you have a feature that seems to need it, open an
-issue first and let us find another way.
-
-**The data files.** `stats.json` holds counts people have accumulated for
-months. Any change to its shape must keep reading the old shape — see how
-`version` and the `devices` section are handled in `storage.py`, where the
-keyboard deliberately still lives at the top level so that an older build can
-read a file this one wrote.
-
-## Adding a translation
-
-`i18n.py` holds the strings. Two languages are wired in today, English and
-Chinese; the structure takes more. Keep translations about as short as the
-English, since the layout has no room to grow, and leave the data files
-English — only what is on screen gets translated.
+| Files | Responsibility |
+| --- | --- |
+| `main.py` | Command-line options, startup, single-instance check and input signals |
+| `hook.py`, `gamepad_hook.py` | Windows keyboard events and XInput polling |
+| `ui.py` | Main window, keyboard canvas, tray, reset and snapshot rendering |
+| `render.py` | Projection, colours, animation and repaint regions for both devices |
+| `layouts.py` | Keyboard layouts and key labels |
+| `gamepads.py`, `pad_reference.py` | Controller layouts, button positions and outlines |
+| `pad_canvas.py` | Controller rendering |
+| `storage.py` | Counts, settings, snapshot migration and Windows startup |
+| `gallery.py` | Thumbnail grid and snapshot details |
+| `i18n.py` | English source strings and Chinese translations |
 
 ## Pull requests
 
-Small and focused beats large and sweeping. Say what problem the change solves
-in the description, and make sure the tests pass. If you changed behaviour that
-the user guide describes, update `docs/USER_GUIDE.zh-CN.txt` too.
+Keep each change focused. Describe the problem and how you tested the fix.
+Update [the user guide](docs/USER_GUIDE.zh-CN.txt) when behaviour changes.
+
+- Keep input private. Never store typed text, key sequences, individual
+  event times or the foreground window.
+- Preserve existing data formats. Keyboard counts live at the top level of
+  `stats.json` for compatibility. Other devices use `devices`. Include tests
+  with older files when changing the format.
+- Keep file keys and layout identifiers stable across languages. Check label
+  widths and format placeholders when editing translations.
+- Use type hints and `from __future__ import annotations`. Group standard
+  library, PySide6 and local imports in that order. Aim for 88 columns.
+- Document assumptions and edge cases. Discuss new dependencies in an issue
+  before adding them.

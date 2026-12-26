@@ -1,24 +1,4 @@
-"""Two languages for one window.
-
-Every fixed string in the interface is written in English where it is used and
-looked up here when the window is running in Chinese. The English stays in the
-code it belongs to -- a button still reads ``RESET`` at the line that builds
-it -- and the second language is one table in one file rather than a second
-copy of the interface.
-
-No data on disk is translated. stats.json, settings.json and the .json half of
-every archive keep their English keys and their English layout names whichever
-language the window is showing, and switching languages never rewrites a file.
-
-The .png half of an archive is the exception, and deliberately: it is not data
-but a photograph of the console as it stood, so it is written in the language
-that was on the console at the time. A run filed in Chinese hangs in the
-gallery in Chinese; the counts behind it read the same in either language.
-
-The Chinese is held to the same length as the English it stands in for. These
-are labels on a console, not sentences: a label that wraps is a label that has
-stopped working.
-"""
+"""Translate English UI strings without changing the keys in saved data."""
 
 from __future__ import annotations
 
@@ -27,16 +7,14 @@ ENGLISH = "en"
 CHINESE = "zh"
 LANGUAGES = (ENGLISH, CHINESE)
 
-# What each language calls itself. The switch in the header wears the name of
-# the language it would take you to, never of the one you are already reading:
-# one button, and no second word beside it explaining the first.
+# The button displays the language it switches to.
 LANGUAGE_BUTTON = {ENGLISH: "EN", CHINESE: "中文"}
 
 _language = ENGLISH
 
 
 CHINESE_TEXT: dict[str, str] = {
-    # -- header ----------------------------------------------------------
+    # Header
     "●  LIVE": "●  监听中",
     "○  NO GAMEPAD": "○  未连接手柄",
     "●  KEYBOARD ERROR": "●  键盘异常",
@@ -55,13 +33,13 @@ CHINESE_TEXT: dict[str, str] = {
     "Switch the interface to Chinese": "把界面切换成中文",
     "Switch the interface to English": "把界面切换成英文",
 
-    # -- summary cards ---------------------------------------------------
+    # Summary cards
     "TODAY": "今日",
     "TOTAL": "总计",
     "TOP KEY": "最常用键",
     "TOP BUTTON": "最常用按键",
 
-    # -- toolbar ---------------------------------------------------------
+    # Toolbar
     "SHOW": "显示",
     "KEYBOARD": "键盘",
     "GAMEPAD": "手柄",
@@ -76,25 +54,19 @@ CHINESE_TEXT: dict[str, str] = {
         "登录 Windows 后自动在后台开始统计",
     "Scroll to zoom the device, drag to slide it": "滚轮缩放，拖动平移",
 
-    # -- keyboard layouts and pad models ---------------------------------
-    # All four boards are named the one way -- what the shape is called, and
-    # how many keys that comes to -- rather than two of them by size and two
-    # by percentage, which is what the English names happen to do.
+    # Translate keyboard layouts but keep controller model names in English.
     "Full Size": "全尺寸（104 键）",
     "TKL 87": "TKL（87 键）",
     "60%": "60%（61 键）",
     "75%": "75%（83 键）",
-    # All four pads are named the way the box names them, so all four stay in
-    # English: Xbox, PlayStation, Switch Pro, Wired. "Wired" had a Chinese
-    # reading here once and it read as a category rather than as a model.
 
-    # -- tray ------------------------------------------------------------
+    # Tray
     "Open": "打开",
     "Exit": "退出",
     "Still running": "仍在运行",
     "KeyPulse is in the system tray.": "KeyPulse 缩在系统托盘里。",
 
-    # -- reset -----------------------------------------------------------
+    # Reset dialog
     "Reset": "重置",
     "No keystrokes to reset.": "没有可重置的敲击记录。",
     "No button presses to reset.": "没有可重置的按键记录。",
@@ -130,7 +102,7 @@ CHINESE_TEXT: dict[str, str] = {
     "Open gallery": "打开画廊",
     "Done": "完成",
 
-    # -- errors ----------------------------------------------------------
+    # Errors
     "Startup Error": "启动错误",
     "The startup setting could not be changed.": "没能改掉开机自启的设置。",
     "Windows only.": "仅支持 Windows。",
@@ -144,7 +116,7 @@ CHINESE_TEXT: dict[str, str] = {
     "No XInput runtime was found, so controllers cannot be read.":
         "没找到 XInput 运行库，读不到手柄。",
 
-    # -- gallery: the wall -----------------------------------------------
+    # Gallery thumbnails
     "WALL": "展墙",
     "Runs archived from the keyboard": "从键盘归档的记录",
     "Runs archived from the controller": "从手柄归档的记录",
@@ -160,7 +132,7 @@ CHINESE_TEXT: dict[str, str] = {
     "Click for the counts behind this picture": "点一下，看这张图片背后的计数",
     "loading...": "载入中…",
 
-    # -- gallery: one exhibit --------------------------------------------
+    # Snapshot details
     "←  WALL": "←  展墙",
     "Back to the wall": "回到展墙",
     "COPY JSON": "复制 JSON",
@@ -194,58 +166,51 @@ CHINESE_TEXT: dict[str, str] = {
     "Remove failed": "删除失败",
     "Part of this exhibit could not be deleted.": "这件展品有一部分没能删掉。",
 
-    # -- the things being counted, as they are read out ------------------
+    # Counts
     "{total} keystrokes": "{total} 次敲击",
     "{total} presses": "{total} 次按下",
-    # Read out under a caption that already names them, so the noun stays
-    # there rather than being said twice across one row.
+    # The adjacent label supplies the unit.
     "{count} keys": "{count} 个",
     "{count} buttons": "{count} 个",
 
-    # -- spans -----------------------------------------------------------
+    # Durations
     "under a minute": "不到一分钟",
     "{days} d": "{days} 天",
     "{hours} h": "{hours} 小时",
     "{minutes} m": "{minutes} 分钟",
 
-    # -- the archived picture --------------------------------------------
+    # Snapshot image
     "ARCHIVED  {moment}": "归档于  {moment}",
     "{layout}  ·  {count} keys used": "{layout}  ·  用过 {count} 个按键",
     "{layout}  ·  {count} buttons used": "{layout}  ·  用过 {count} 个按键",
 }
 
 
-# A few English strings mean one thing in one corner of the window and another
-# somewhere else. Those are keyed by where they are said as well as by what
-# they say; everything else shares the one table.
+# Context disambiguates messages shared by different parts of the UI.
 CHINESE_IN_CONTEXT: dict[tuple[str, str], str] = {
     ("startup", "Startup Error"): "开机自启失败",
 }
 
 
 def language() -> str:
-    """Which language the window is speaking."""
+    """Return the active language code."""
     return _language
 
 
 def other_language() -> str:
-    """The one it is not -- what the switch in the header would put it into."""
+    """Return the language code for the next toggle."""
     return ENGLISH if _language == CHINESE else CHINESE
 
 
 def set_language(code: str) -> str:
-    """Speak the given language from here on. Anything unknown means English."""
+    """Set the interface language, defaulting to English for unknown codes."""
     global _language
     _language = CHINESE if code == CHINESE else ENGLISH
     return _language
 
 
 def tr(text: str, context: str = "") -> str:
-    """The given English, in whichever language the window is speaking.
-
-    English is the source, so it comes back untouched; anything the Chinese
-    table has no entry for falls back to it rather than to a blank.
-    """
+    """Look up a translation by context, falling back to the English source."""
     if _language != CHINESE:
         return text
     if context:
@@ -256,17 +221,8 @@ def tr(text: str, context: str = "") -> str:
 
 
 class Wording:
-    """The fixed strings on screen, each remembered by its English source.
-
-    A label set once while the window was being built has no idea what it says
-    by the time the language changes, and asking every one of them to keep its
-    own copy would spread the same three lines over the whole file. So each
-    string is registered here as it is applied, and the whole set is applied
-    again when the switch is thrown.
-
-    Anything that changes on its own -- a count, the status light, the name of
-    the layout in the combo -- is not registered: the refresh that already
-    writes it is what puts it into the new language.
+    """Keep the source strings needed to refresh existing widgets on a language
+    change.
     """
 
     def __init__(self) -> None:
@@ -274,7 +230,7 @@ class Wording:
         self._tips: list[tuple[object, str]] = []
 
     def label(self, widget, source: str, tip: str = ""):
-        """Give a widget its text, and remember where that text came from."""
+        """Set and register the widget text."""
         widget.setText(tr(source))
         self._labels.append((widget, source))
         if tip:
@@ -282,13 +238,13 @@ class Wording:
         return widget
 
     def tip(self, widget, source: str):
-        """The same, for the tooltip a widget carries."""
+        """Set and register the tooltip."""
         widget.setToolTip(tr(source))
         self._tips.append((widget, source))
         return widget
 
     def apply(self) -> None:
-        """Say all of it again, in the language now in force."""
+        """Refresh registered labels and tooltips."""
         for widget, source in self._labels:
             widget.setText(tr(source))
         for widget, source in self._tips:

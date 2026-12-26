@@ -94,28 +94,18 @@ from storage import (
 )
 
 
-# Width in key units and opacity of each pass of the pool a switch throws
-# onto the plate, widest and faintest first.
+# Switch glow passes as (width in key units, opacity), widest first.
 RIM_PASSES = ((0.36, 52), (0.20, 80), (0.09, LIGHT_RIM))
 
-# The halo strip along the chassis and the pool it throws on the desk are the
-# board's underglow, and they are deliberately not part of the wave above
-# them: one steady mint, the console's own accent, so the two layers read as
-# what they are instead of two rainbows competing across the same board.
+# The chassis lighting stays mint as the RGB wave moves across the keyboard.
 HALO_LIGHT = QColor("#33C6AC")
 
 
 def halo(alpha: int) -> QColor:
-    """The underglow colour, at the strength one of its passes wants."""
+    """Scale the opacity of the chassis glow."""
     return QColor(HALO_LIGHT.red(), HALO_LIGHT.green(), HALO_LIGHT.blue(), alpha)
 
-# The three things the light beside the title can be saying, and how each one
-# is dressed. LIVE is the ordinary answer on both devices -- KeyPulse is
-# reading what is on screen -- so it stays a quiet word next to KEYPULSE.
-# The other two are things to notice, and they are worn as a chip: MISSING is
-# the amber of something waiting to be plugged in, ALERT the red of something
-# that went wrong. Nothing here changes the height of the header row, which
-# the buttons beside it set.
+# Status colours for active, disconnected and failed input devices.
 LIVE, MISSING, ALERT = "live", "missing", "alert"
 
 STATUS_STYLE = {
@@ -130,13 +120,13 @@ STATUS_STYLE = {
     ),
 }
 
-KEY_INSET = 0.06        # the gap the light comes up through, in key units
-WELL_INSET = 0.24       # how far the plate sits inside the shell
-LIGHT_CLEARANCE = 3.0   # pixels of plate a cap keeps to itself, for its shadow
+KEY_INSET = 0.06        # key gap in layout units
+WELL_INSET = 0.24       # inset from the chassis
+LIGHT_CLEARANCE = 3.0   # shadow margin in pixels
 
 
 def measure(layout: KeyboardLayout, unit: float) -> tuple[QSize, QPointF]:
-    """Canvas size and drawing origin for a layout at a given key-unit size."""
+    """Compute the canvas size and origin at this key pitch."""
     projection = Projection(layout.width, layout.height, unit)
     samples = [
         (x, y, z)
@@ -187,13 +177,8 @@ class ToggleSwitch(QCheckBox):
         return QSize(46, 26)
 
     def hitButton(self, pos: QPoint) -> bool:  # noqa: N802
-        """The whole pill takes a click, not just the box a checkbox would have.
-
-        QCheckBox accepts clicks only inside the indicator its style would
-        draw -- about 15px at the left edge -- and this one is painted as a
-        46px switch instead. So two thirds of what looks clickable was dead,
-        the knob of a switch that is on among it, and the toggle read as one
-        that ignores clicks at random.
+        """Make the full switch clickable. QCheckBox only tests its indicator by
+        default.
         """
         return self.rect().contains(pos)
 
@@ -210,13 +195,7 @@ class ToggleSwitch(QCheckBox):
 
 
 class KeyboardScrollArea(QScrollArea):
-    """An endless whiteboard the device floats on.
-
-    The wheel scales the device and nothing else -- the card around it keeps
-    the size the window gave it, however far the board is zoomed in -- and a
-    drag slides the view under the pointer, so a board grown past the card is
-    still reachable without a scrollbar cutting across it.
-    """
+    """Zoom the device around the pointer and pan within a fixed viewport."""
 
     zoom_requested = Signal(int, QPointF)
 
@@ -229,7 +208,6 @@ class KeyboardScrollArea(QScrollArea):
     def wheelEvent(self, event) -> None:  # noqa: N802
         delta = event.angleDelta().y()
         if delta:
-            # The pointer is the anchor: what is under it stays under it.
             self.zoom_requested.emit(1 if delta > 0 else -1, event.position())
             event.accept()
             return
@@ -267,12 +245,7 @@ class KeyboardScrollArea(QScrollArea):
         super().mouseReleaseEvent(event)
 
     def pan_to(self, x: int, y: int) -> None:
-        """Slide the view so the given canvas pixel lands where it was asked.
-
-        Called straight after the widget was resized, before Qt has had a
-        chance to work the new scrollbar ranges out, so the value is clamped
-        here against the geometry we already know rather than by the bar.
-        """
+        """Align a canvas point with the requested viewport position after resizing."""
         widget = self.widget()
         if widget is None:
             return
@@ -289,8 +262,7 @@ class KeyboardCanvas(DeviceCanvas):
     def __init__(self, stats: StatsStore, parent: QWidget | None = None) -> None:
         super().__init__(stats, parent)
         self._rim_edges = QPainterPath()
-        # Whether a frame went out without the backlight because a gesture was
-        # still moving the board. The debt is paid the moment it settles.
+        # Redraw the backlight after a gesture if an intermediate frame skipped it.
         self._rim_owed = False
         self.set_layout("full")
 
@@ -300,12 +272,9 @@ class KeyboardCanvas(DeviceCanvas):
             self._rim_owed = False
             self.redraw_caps()
 
-    # -- state -------------------------------------------------------------
-
     def set_layout(self, layout_id: str) -> None:
         self.layout_spec = LAYOUTS.get(layout_id, LAYOUTS["full"])
-        # Painter's algorithm: far rows go down first so the near ones can
-        # overlap them with their flanks.
+        # Draw distant rows first so the nearer keycaps overlap them.
         self._draw_order = tuple(
             sorted(self.layout_spec.keys, key=lambda key: (key.y + key.height, key.x))
         )
@@ -321,11 +290,7 @@ class KeyboardCanvas(DeviceCanvas):
         return [key.key_id for key in self.layout_spec.keys]
 
     def _measure_regions(self) -> None:
-        """Cache the screen rectangle each moving part of the scene occupies.
-
-        None of this changes between frames, so the repaint paths can ask what
-        they have to invalidate instead of falling back to the whole widget.
-        """
+        """Cache projected cap bounds and light regions until the geometry changes."""
         projection = self._projection
         layout = self.layout_spec
 
@@ -342,13 +307,10 @@ class KeyboardCanvas(DeviceCanvas):
             )
             base = projection.quad(corners)
             points = base + projection.quad(corners, CAP_HEIGHT)
-            # Slack for the contact shadow under the cap and for the glow ring
-            # an active key paints outside its own outline.
+            # Allow for the contact shadow and press glow.
             rects.append(QPolygonF(points).boundingRect().adjusted(-8, -8, 8, 8).toAlignedRect())
-            # The lit edge of the switch housing, right at the foot of the cap.
             edges.addPath(rounded_path(base, radius))
-            # A cap keeps the light off itself and off its own contact shadow,
-            # so the glow can be repainted without repainting any cap.
+            # Exclude the cap and its shadow from lighting-only repaints.
             hull = convex_hull(points)
             silhouettes.append(QRegion(
                 QPolygonF(inset_ring(hull, -LIGHT_CLEARANCE)).toPolygon()
@@ -363,9 +325,7 @@ class KeyboardCanvas(DeviceCanvas):
         deck = projection.quad(outline)
         floor = projection.quad(outline, -CASE_DEPTH)
 
-        # The backlight washes the whole plate; what is actually *seen* of it
-        # is the lattice the caps leave behind, and that is what a lighting
-        # frame repaints.
+        # The backlight shows through the gaps left by the key silhouettes.
         inner = (
             (left + WELL_INSET, top + WELL_INSET),
             (right - WELL_INSET, top + WELL_INSET),
@@ -376,16 +336,12 @@ class KeyboardCanvas(DeviceCanvas):
         self._well_path = rounded_path(well, projection.unit * 0.11)
         self._wave_start = QPointF(well[0].x(), well[0].y())
         self._wave_end = QPointF(well[2].x(), well[2].y())
-        # One region with a hole per cap, rather than a ring around each: it
-        # covers more plate than the light actually reaches, but a plate fill
-        # is cheap and a region of 87 separate annuli is not.
+        # Subtract silhouettes from a single region to limit clipping overhead.
         lattice = QRegion(QPolygonF(well).toPolygon())
         for silhouette in silhouettes:
             lattice = lattice.subtracted(silhouette)
 
-        # The shimmer only reaches the chassis flanks that face the camera and
-        # the light they spill onto the desk, so keep those as a region rather
-        # than one rectangle spanning the whole board.
+        # Include the visible chassis edges and light spill in the animation region.
         region = QRegion(lattice)
         for index in range(4):
             following = (index + 1) % 4
@@ -405,14 +361,9 @@ class KeyboardCanvas(DeviceCanvas):
         )
 
     def _build_rim_map(self, edges: QPainterPath) -> None:
-        """Keep the housing outlines. Stroking them waits until one is needed.
+        """Cache the outlines and defer stroking until a lit frame needs them.
 
-        Stroking a hundred rounded outlines three times over costs more than
-        everything else a rebuild does put together, and it buys nothing at
-        all unless the lighting is on and a frame is about to paint it. A
-        wheel turn walks the zoom through a dozen rebuilds and shows one of
-        them, so a rebuild that strokes eagerly pays for eleven boards nobody
-        ever sees -- which is what made a wheel turn stutter.
+        A wheel gesture can rebuild several projections before the next paint.
         """
         self._rim_edges = edges
         self._rim_map = None
@@ -420,10 +371,8 @@ class KeyboardCanvas(DeviceCanvas):
         self._rim_phase = None
 
     def _stroke_rim(self) -> None:
-        """The shape of the light, in white, at the projection it belongs to.
-
-        Only its colour is renewed per frame, in ``_tinted_rim``; blitting the
-        result costs essentially nothing, which is what lets the wave animate.
+        """Rasterize a white mask once per projection and reuse it for each wave
+        colour.
         """
         ratio = self.devicePixelRatioF()
         size = self.canvas_size * ratio
@@ -434,21 +383,18 @@ class KeyboardCanvas(DeviceCanvas):
         painter = QPainter(self._rim_map)
         painter.setRenderHint(QPainter.RenderHint.Antialiasing)
         painter.setBrush(Qt.BrushStyle.NoBrush)
-        # Three outlines of the same shape, narrowing and brightening: the
-        # falloff is what separates a lit board from a coloured one.
         for width, alpha in RIM_PASSES:
             painter.setPen(QPen(QColor(255, 255, 255, alpha), max(1.2, unit * width)))
             painter.drawPath(self._rim_edges)
         painter.end()
         self._rim_tinted = QPixmap(size)
-        # A bare QPixmap has no alpha channel, and everything the rim map does
-        # not cover would then blit as opaque black over the whole case.
+        # Initialize the alpha channel so unlit areas leave the case visible.
         self._rim_tinted.fill(Qt.GlobalColor.transparent)
         self._rim_tinted.setDevicePixelRatio(ratio)
         self._rim_phase = None
 
     def _tinted_rim(self) -> QPixmap:
-        """The rim map in the colours the wave is showing this instant."""
+        """Tint the cached mask for the current wave phase."""
         if self._rim_map is None:
             self._stroke_rim()
         if self._rim_phase == self._light_phase:
@@ -465,14 +411,9 @@ class KeyboardCanvas(DeviceCanvas):
         self._rim_phase = self._light_phase
         return self._rim_tinted
 
-    # -- painting ----------------------------------------------------------
-
     def paintEvent(self, event) -> None:  # noqa: N802
-        # Qt has already clipped the painter to the damaged region; dropping
-        # the keys outside it is what keeps a shimmer step or a single
-        # keystroke from costing a whole frame of the board. A lighting frame
-        # asks for no caps at all -- the backlight only ever shows in the gaps
-        # between them, which is exactly where a real board puts it.
+        # Skip geometry outside the clip to avoid drawing every cap on a single
+        # press.
         caps = self.caps_to_redraw(event)
         painter = QPainter(self)
         painter.setRenderHint(QPainter.RenderHint.Antialiasing)
@@ -486,36 +427,18 @@ class KeyboardCanvas(DeviceCanvas):
         painter.end()
 
     def _draw_backlight(self, painter: QPainter) -> None:
-        """The per-key LEDs, seen the only way they ever are: from underneath.
-
-        Two passes over the whole plate, both hidden under the caps drawn
-        afterwards. The wash is the bloom the switch housings throw onto the
-        plate; the stroke is the hot ring at the foot of each cap, which is
-        the part that actually reads as light coming up out of the board.
-        """
+        """Draw the wave through the switch gaps and overlay the tinted rim mask."""
         if not self.lighting:
             return
         if self._rim_map is None and self._suspended:
-            # A gesture is in flight -- a wheel turn, a drag -- so the board is
-            # about to move again. Stroking the light for a projection with
-            # that little left to live is the one thing a zoom cannot afford,
-            # so the frame goes out without it and owes it. Only the glow at
-            # the foot of the caps is missing meanwhile, and the pointer
-            # settles long before an eye finds it gone.
+            # Defer the expensive mask until the wheel or drag gesture finishes.
             self._rim_owed = True
             return
         painter.setPen(Qt.PenStyle.NoPen)
         painter.drawPixmap(0, 0, self._tinted_rim())
 
     def _draw_case(self, painter: QPainter, shell: bool = True) -> None:
-        """The chassis under the keys.
-
-        A lighting frame passes ``shell=False``: the parts of the case that
-        never change -- the contact shadow on the desk and the top bezel --
-        lie outside the plate or under it, so repainting them would only cost
-        the frame the whole board over again. The halo and the light it
-        spills onto the desk do change, so those are always drawn.
-        """
+        """Draw the case and underglow. Lighting updates can skip the static shell."""
         projection = self._projection
         layout = self.layout_spec
         left, right = -DECK_PAD_X, layout.width + DECK_PAD_X
@@ -526,8 +449,7 @@ class KeyboardCanvas(DeviceCanvas):
 
         painter.setPen(Qt.PenStyle.NoPen)
         radius = projection.unit * 0.2
-        # Stacked passes that shrink as they drop fake a penumbra far more
-        # cheaply than a real blur.
+        # Approximate the soft shadow with translucent passes.
         for step in range(5 if shell else 0):
             spread = step / 4.0
             bleed = 6.0 - 12.0 * spread
@@ -543,7 +465,6 @@ class KeyboardCanvas(DeviceCanvas):
                 radius,
             ))
 
-        # Light spilling from the halo onto the desk in front of the board.
         if self.lighting:
             painter.setBrush(halo(26))
             painter.drawPath(rounded_path([
@@ -553,8 +474,7 @@ class KeyboardCanvas(DeviceCanvas):
                 QPointF(floor[3].x() + 14, floor[3].y() + 18),
             ], radius))
 
-        # Machined chassis: only the flanks actually turned towards the camera
-        # are drawn, which is what makes the block read as solid.
+        # Draw only the sides facing the camera.
         for index in range(4):
             following = (index + 1) % 4
             quad = [deck[index], deck[following], floor[following], floor[index]]
@@ -570,8 +490,6 @@ class KeyboardCanvas(DeviceCanvas):
             painter.drawPolygon(QPolygonF(quad))
             self._draw_light_band(painter, deck[index], deck[following], floor[index], floor[following])
 
-        # Top shell and a shallow inset key well give the clean bezel of a
-        # CNC aluminium board.
         if shell:
             deck_gradient = QLinearGradient(deck[0], deck[3])
             deck_gradient.setColorAt(0.0, QColor("#FBFCFC"))
@@ -589,13 +507,11 @@ class KeyboardCanvas(DeviceCanvas):
         )
         well = projection.quad(inner, -WELL_DROP)
         lip = projection.quad(inner)
-        # The far inner wall of the well is the only one the camera can see.
+        # Only the far inner wall is visible at this camera angle.
         painter.setPen(Qt.PenStyle.NoPen)
         if shell:
             painter.setBrush(QColor("#B9C7C2"))
             painter.drawPolygon(QPolygonF([lip[0], lip[1], well[1], well[0]]))
-        # The plate the switches sit on, kept a shade deeper than the shell so
-        # the backlight painted over it next has something to read against.
         well_gradient = QLinearGradient(well[0], well[3])
         well_gradient.setColorAt(0.0, QColor("#DBE5E1"))
         well_gradient.setColorAt(1.0, QColor("#E8EFEC"))
@@ -606,7 +522,7 @@ class KeyboardCanvas(DeviceCanvas):
     def _draw_light_band(
         self, painter: QPainter, top_a: QPointF, top_b: QPointF, bottom_a: QPointF, bottom_b: QPointF
     ) -> None:
-        """Halo lighting recessed behind a diffuser in one chassis flank."""
+        """Paint the recessed light strip along a visible chassis edge."""
 
         def band(low: float, high: float) -> list[QPointF]:
             return [
@@ -620,8 +536,7 @@ class KeyboardCanvas(DeviceCanvas):
             painter.drawPolygon(QPolygonF(band(0.34, 0.74)))
             painter.setBrush(halo(235))
         else:
-            # Switched off, the diffuser does not disappear -- it goes back to
-            # the milky white strip it is moulded from, with no bloom around it.
+            # The unlit diffuser remains visible when lighting is off.
             painter.setBrush(QColor("#DCE4E1"))
         painter.setPen(QPen(QColor(255, 255, 255, 105), 0.8))
         painter.drawPath(rounded_path(band(0.45, 0.59), self._projection.unit * 0.04))
@@ -663,11 +578,7 @@ class KeyboardCanvas(DeviceCanvas):
         painter.setBrush(QColor(38, 62, 56, 30))
         painter.drawPolygon(shifted(base, 0, 2.0))
         if glow > 0.0:
-            # Reactive lighting: the LED under a struck switch goes to white
-            # and falls back into the wave, so a burst of typing reads as a
-            # trail of sparks across the board. With the light off there is no
-            # LED to flash -- only the mint ring below, which is the app's own
-            # feedback rather than the board's.
+            # Fade the white strike highlight back into the wave.
             if self.lighting:
                 strike = max(0.0, 1.0 - (time.monotonic() - started) / STRIKE_SECONDS)
                 painter.setBrush(QColor(255, 255, 255, int(90 * strike)))
@@ -679,8 +590,7 @@ class KeyboardCanvas(DeviceCanvas):
             painter.drawPath(rounded_path(list(shifted(base, 0, 2)), projection.unit * 0.13))
             painter.setPen(Qt.PenStyle.NoPen)
 
-        # Extruded flanks. Which of them are visible depends on where the cap
-        # sits relative to the centre line, so let the winding decide.
+        # The projected winding determines which keycap sides are visible.
         for index in range(4):
             following = (index + 1) % 4
             quad = [top[index], top[following], base[following], base[index]]
@@ -702,9 +612,7 @@ class KeyboardCanvas(DeviceCanvas):
         painter.setPen(QPen(mix(cap, CAP_EDGE, 0.34), 0.9))
         painter.drawPath(rounded_path(top, projection.unit * 0.13))
 
-        # The scooped top of a sculpted cap: a sheen fading from the far wall
-        # of the dish towards the viewer. Inset in key units rather than as a
-        # share of the cap, so a space bar keeps a 1u-sized scoop.
+        # Use a fixed inset in key units so wide keys retain the same lip width.
         scoop = min(key.width, key.height) * 0.13
         dish = projection.quad(
             (
@@ -723,7 +631,6 @@ class KeyboardCanvas(DeviceCanvas):
         painter.setPen(Qt.PenStyle.NoPen)
         painter.drawPath(rounded_path(dish, projection.unit * 0.10))
 
-        # A hairline along the far edge reads as the sculpted lip of the cap.
         painter.setPen(QPen(QColor(255, 255, 255, 130), 0.9))
         painter.drawLine(lerp(top[0], top[1], 0.12), lerp(top[0], top[1], 0.88))
 
@@ -732,13 +639,10 @@ class KeyboardCanvas(DeviceCanvas):
 
 
 class ShadowBackdrop(QWidget):
-    """Page background that paints the drop shadow of the cards on it.
+    """Paint card shadows on the page background.
 
-    A ``QGraphicsDropShadowEffect`` renders its whole widget into an offscreen
-    pixmap and blurs it again every time *anything inside* repaints, so one
-    pulsing keycap redrew and re-blurred the entire keyboard card. Stacked
-    translucent rounded rectangles behind the card look the same from a step
-    back and cost nothing per frame: this only repaints when the page does.
+    A per-card drop shadow effect would render and blur the entire card on every
+    keypress.
     """
 
     SHADOW_COLOR = QColor(42, 66, 58)
@@ -752,14 +656,7 @@ class ShadowBackdrop(QWidget):
         card.installEventFilter(self)
 
     def _where(self, card: QWidget) -> QRect:
-        """A card's rectangle in the backdrop's own coordinates.
-
-        Cards live a page or two down the tree now that the window stacks a
-        monitor page and a gallery page, so their geometry is relative to that
-        page rather than to the backdrop the shadow is painted on. Walked by
-        hand rather than by mapTo(), because a card is registered while it is
-        still being built and has yet to join the tree.
-        """
+        """Map a nested card's rectangle to backdrop coordinates."""
         corner = QPoint(0, 0)
         widget = card
         while widget is not None and widget is not self:
@@ -773,12 +670,7 @@ class ShadowBackdrop(QWidget):
         return super().eventFilter(watched, event)
 
     def _invalidate(self, card: QWidget) -> None:
-        """Repaint the fringe a card's shadow occupies, old place and new.
-
-        Deliberately not ``update()``: repainting the whole page would damage
-        the cards on it too, and redrawing the keyboard is the one thing a
-        resize cannot afford to do on every step of the drag.
-        """
+        """Invalidate the old and new shadow margins when a card moves."""
         for entry in self._cards:
             if entry[0] is not card:
                 continue
@@ -802,16 +694,11 @@ class ShadowBackdrop(QWidget):
         painter.setRenderHint(QPainter.RenderHint.Antialiasing)
         painter.setPen(Qt.PenStyle.NoPen)
         for card, radius, blur, offset, alpha, _ in self._cards:
-            # isVisible(), not isHidden(): the page a card sits on can be the
-            # one the stack is not showing, and the card itself knows nothing
-            # about that. Its shadow must not outlive the page.
+            # Check ancestor visibility as well as the card's own state.
             if not card.isVisible():
                 continue
             body = QRectF(self._where(card))
-            # Passes that shrink as they stack build a penumbra; the card
-            # itself is opaque, so only the fringe outside it is ever seen.
-            # Each pass is faint enough that the ten of them together land on
-            # the opacity the blurred effect used to reach at the edge.
+            # The opaque card covers the inner portion of each shadow pass.
             steps = 10
             colour = QColor(self.SHADOW_COLOR)
             colour.setAlpha(max(1, round(alpha * 0.9 / steps)))
@@ -850,23 +737,12 @@ class StatCard(QFrame):
         self.caption.setText(caption)
 
 
-# The archived picture is rendered off-screen at a fixed size, so a run filed
-# from a small window is as legible as one filed from a maximised one.
-# A pad is less than half the width of a board in key units, so it is drawn
-# larger to land on a comparable picture.
+# Use fixed zoom levels to keep snapshot resolution independent of window size.
 SNAPSHOT_ZOOM = {KEYBOARD_DEVICE: 140, GAMEPAD_DEVICE: 165}
 SNAPSHOT_MARGIN = 44
 SNAPSHOT_CARD_PAD = 26
 
-# How much of the card each device is fitted into when the window works its
-# own zoom out. Neither of them fills it. A board fitted edge to edge comes to
-# within a few pixels of the card down both sides, which reads as a board too
-# big for the room rather than as one filling it; the pad is worse off again,
-# since its outline is close to the card's own proportions and an edge-to-edge
-# fit presses it against all four sides at once. The two numbers differ
-# because the shapes do: a board is twice as wide as it is deep and only ever
-# runs out of width, so a little off the width is all it asks for. The wheel
-# still takes either of them past its share on request.
+# Automatic zoom leaves different margins for keyboards and controllers.
 BOARD_FIT_SHARE = 0.92
 PAD_FIT_SHARE = 0.80
 
@@ -888,18 +764,14 @@ def render_snapshot_image(
     device: str = KEYBOARD_DEVICE,
     lighting: bool = True,
 ) -> QImage:
-    """The device as it stood, laid out the way the window itself presents it."""
+    """Render the selected layout, counts and statistics to a fixed-scale image."""
     pad = device == GAMEPAD_DEVICE
     board = GamepadCanvas(stats) if pad else KeyboardCanvas(stats)
     board.set_layout(layout_id)
     board.set_zoom(SNAPSHOT_ZOOM[device])
-    # The archive is a picture of what was on screen, lights and all -- so a
-    # board filed with its lighting off is filed dark.
     board.set_lighting(lighting)
     keyboard = board.grab()
-    # grab() hands back a pixmap tagged with the screen's scale factor. Clearing
-    # the tag keeps its width in the same units as the geometry below, and the
-    # extra pixels a scaled screen gives us simply land in the file.
+    # Use physical pixel coordinates for the captured device and image margins.
     keyboard.setDevicePixelRatio(1.0)
 
     inset = SNAPSHOT_CARD_PAD
@@ -939,7 +811,7 @@ def render_snapshot_image(
     if favorite is not None:
         key_id, count = favorite
         top_key = f"{labels.get(key_id, key_id)}  ·  {compact_number(count)}"
-    # Same 3:2:2 rhythm, tinted first card and type scale as the live window.
+    # Match the 3:2:2 widths of the live summary cards.
     cards = (
         (tr("TOTAL"), compact_number(stats.total), QColor("#e8f6f1"), QColor("#cfe9e0")),
         (tr("TODAY"), compact_number(stats.today_total), QColor("#ffffff"), QColor("#e7ecea")),
@@ -996,7 +868,7 @@ def render_snapshot_image(
 
 
 class DeviceView:
-    """One device's canvas plus the settings keys and wording that go with it."""
+    """Associate a device canvas with its settings, counters and labels."""
 
     def __init__(
         self,
@@ -1026,9 +898,7 @@ class DeviceView:
         self.default_zoom = default_zoom
         self.top_caption = top_caption
         self.light_key = light_key
-        # How much of the card the automatic fit is allowed to fill. One means
-        # edge to edge; less than one holds the device back to the size it
-        # looks right at, and the wheel still takes it past that on request.
+        # Fraction of the viewport available for automatic zoom.
         self.fit_share = fit_share
         self.manual_zoom = False
 
@@ -1048,12 +918,9 @@ class MainWindow(QMainWindow):
         self.gamepad_stats = gamepad_stats
         self.settings = settings
         self.quitting = False
-        # Every fixed string on screen, so throwing the language switch can
-        # reach the ones that were set once, while the window was being built.
+        # Register static labels for language changes.
         self.wording = Wording()
-        # The header light is kept as the facts behind it rather than as the
-        # sentence it ends up saying, so the sentence can be written out again
-        # in whichever language is in force when it is next refreshed.
+        # Store status values separately so the message can be translated later.
         self._pad_slot = -1
         self._errors: dict[str, tuple[str, dict]] = {}
         self.setWindowTitle("KeyPulse")
@@ -1101,9 +968,7 @@ class MainWindow(QMainWindow):
 
         page.addLayout(self._build_header())
 
-        # Two pages under one header: the live device, and the wall of runs
-        # already filed. Only the body swaps; the title, the status light and
-        # the two buttons belong to both.
+        # Both pages share a header.
         self.live_page = QWidget()
         live = QVBoxLayout(self.live_page)
         live.setContentsMargins(0, 0, 0, 0)
@@ -1111,8 +976,7 @@ class MainWindow(QMainWindow):
         live.addLayout(self._build_stats())
         live.addWidget(self._build_toolbar())
         live.addWidget(self._build_keyboard_panel(), 100)
-        # Any space the keyboard card does not need collects here, so the rows
-        # above keep their natural rhythm instead of drifting apart.
+        # Absorb surplus height below the device card.
         live.addStretch(1)
 
         self.gallery = GalleryPage()
@@ -1123,21 +987,19 @@ class MainWindow(QMainWindow):
         self.pages.addWidget(self.gallery)
         page.addWidget(self.pages, 1)
 
-        # Resizes arrive in bursts; one deferred refit per burst is enough.
+        # Coalesce resize events into one refit.
         self._refit_timer = QTimer(self)
         self._refit_timer.setSingleShot(True)
         self._refit_timer.setInterval(0)
         self._refit_timer.timeout.connect(self._enforce_zoom_fit)
 
-        # ...and the same burst is a drag in progress, during which the canvas
-        # should stay out of the way. This fires once the pointer settles.
+        # Resume the canvas animation when resizing stops.
         self._idle_timer = QTimer(self)
         self._idle_timer.setSingleShot(True)
         self._idle_timer.setInterval(170)
         self._idle_timer.timeout.connect(self._resume_canvas)
 
-        # The zoom a wheel turn comes to rest on, held back from the settings
-        # file until the turn is over.
+        # Defer settings writes until the wheel stops.
         self._zoom_to_save: tuple[str, int] | None = None
         self._zoom_save_timer = QTimer(self)
         self._zoom_save_timer.setSingleShot(True)
@@ -1147,8 +1009,6 @@ class MainWindow(QMainWindow):
         self._setup_tray()
         self._show_device(self.device)
         self._refit_timer.start()
-
-    # -- construction ------------------------------------------------------
 
     def _build_scroll(self, canvas: DeviceCanvas) -> KeyboardScrollArea:
         scroll = KeyboardScrollArea()
@@ -1187,14 +1047,7 @@ class MainWindow(QMainWindow):
         return row
 
     def _build_language_button(self) -> QPushButton:
-        """The whole of the second language, in one button at the end of the row.
-
-        It wears the name of the language it would take you to rather than of
-        the one already on screen, which is the only way one button can say
-        what it does without a second word beside it explaining the first. Its
-        width is fixed so EN and 中文 stand in the same place instead of
-        shuffling the header along every time it is pressed.
-        """
+        """Reserve space for both language labels to keep the header width stable."""
         button = self.language_button = QPushButton()
         button.setObjectName("ghostButton")
         button.setCursor(Qt.CursorShape.PointingHandCursor)
@@ -1216,18 +1069,15 @@ class MainWindow(QMainWindow):
         self.retranslate()
 
     def retranslate(self) -> None:
-        """Say the whole window again, in the language now in force."""
+        """Translate the window and refresh device-specific text."""
         self.wording.apply()
         self._refresh_language_button()
-        # Everything written afresh each time it is shown -- the control
-        # label, the list of shapes, the caption over the top key, the status
-        # light -- is put back by pointing the window at the device it is
-        # already on.
+        # Rebuild dynamic labels using the current device and language.
         self._show_device(self.device)
         self.gallery.retranslate()
 
     def _build_page_switch(self) -> QFrame:
-        """MONITOR or GALLERY, in the same pill the device switch uses."""
+        """Build the monitor and gallery selector."""
         frame = QFrame()
         frame.setObjectName("segment")
         row = QHBoxLayout(frame)
@@ -1258,8 +1108,7 @@ class MainWindow(QMainWindow):
         self.today_card = StatCard()
         self.total_card = StatCard()
         self.total_card.setObjectName("statCardAccent")
-        # The third caption names the device on screen, so the switch between
-        # them writes it rather than this row fixing it.
+        # The active device determines the third card's title.
         self.favorite_card = StatCard(value="—")
         self.wording.label(self.today_card.caption, "TODAY")
         self.wording.label(self.total_card.caption, "TOTAL")
@@ -1308,7 +1157,7 @@ class MainWindow(QMainWindow):
         return toolbar
 
     def _build_device_switch(self) -> QFrame:
-        """Two segments, one per device, sharing one pill."""
+        """Build the keyboard and gamepad selector."""
         frame = QFrame()
         frame.setObjectName("segment")
         row = QHBoxLayout(frame)
@@ -1340,18 +1189,12 @@ class MainWindow(QMainWindow):
         layout.setSpacing(0)
         layout.addWidget(self.stack, 1)
         self.wording.tip(panel, "Scroll to zoom the device, drag to slide it")
-        # Painted by the backdrop rather than by an effect on the card: see
-        # ShadowBackdrop for why the keyboard cannot afford the latter.
+        # ShadowBackdrop paints this card's shadow.
         self._backdrop.add_card(panel, radius=17, blur=32, offset=8, alpha=22)
         return panel
 
     def _small_label(self, text: str = "") -> QLabel:
-        """One of the small grey captions in the toolbar.
-
-        A caption that names the device on screen is left blank here and
-        written by the switch between them; the rest say the same thing for as
-        long as the window is open, so they are registered as fixed.
-        """
+        """Create a toolbar caption. The active device supplies any deferred text."""
         label = QLabel()
         label.setObjectName("controlLabel")
         if text:
@@ -1359,23 +1202,18 @@ class MainWindow(QMainWindow):
         return label
 
     def _show_page(self, name: str) -> None:
-        """Put the monitor or the gallery on screen, whichever was asked for."""
+        """Switch between the live monitor and the snapshot gallery."""
         self._page_buttons[name].setChecked(True)
-        # The light reports on the device being watched. The wall is not
-        # watching anything -- it is a room full of runs that already ended --
-        # so on that page the header is the title alone.
+        # Connection status applies only to the live view.
         self.status_text.setVisible(name != "gallery")
         if name == "gallery":
-            # The wall opens on the device that was on screen, and reads the
-            # folder only when it is actually looked at.
+            # Open the archive for the active device on demand.
             self.gallery.opened(self.device)
             self.pages.setCurrentWidget(self.gallery)
             self.gallery.setFocus()
         else:
             self.pages.setCurrentWidget(self.live_page)
             self._refit_timer.start()
-
-    # -- devices -----------------------------------------------------------
 
     def _view(self) -> DeviceView:
         return self.views[self.device]
@@ -1387,7 +1225,7 @@ class MainWindow(QMainWindow):
         self.settings.set("device", device)
 
     def _show_device(self, device: str) -> None:
-        """Put one device on screen and point every control at it."""
+        """Bind the visible controls to the selected device."""
         self.device = device
         view = self._view()
         self._device_buttons[device].setChecked(True)
@@ -1401,11 +1239,7 @@ class MainWindow(QMainWindow):
         chosen = str(self.settings.get(view.layout_key, view.default_layout))
         index = self.layout_combo.findData(chosen)
         if index < 0:
-            # A name left behind by a build that had more shapes than this one
-            # does. The canvas has already fallen back on its own, so pick the
-            # same one here and write it back: a setting that names a shape
-            # nothing can draw would sit there confusing the two of them for
-            # as long as it went untouched.
+            # A saved layout ID may no longer exist. Match the canvas fallback.
             index = 0
             chosen = str(self.layout_combo.itemData(0))
             view.canvas.set_layout(chosen)
@@ -1425,14 +1259,7 @@ class MainWindow(QMainWindow):
         self._refit_timer.start()
 
     def _status(self) -> tuple[str, str, str]:
-        """What the light in the header says about the device on screen.
-
-        It reports the same thing on both sides: whether the device being
-        shown is one KeyPulse is actually reading. A pad that is plugged in is
-        LIVE exactly as the keyboard is -- which slot it landed in is a detail
-        for the tooltip, not a second thing for the header to say -- and a pad
-        that is not plugged in says so, in the one place the answer belongs.
-        """
+        """Return the active device's status code, label and tooltip."""
         failure = self._errors.get(self.device)
         if failure is not None:
             return (
@@ -1457,21 +1284,14 @@ class MainWindow(QMainWindow):
         )
 
     def _refresh_status(self) -> None:
-        """Write the light out, in the colours the state it reports wears.
-
-        Reading a device is the ordinary case, so it stays a word beside the
-        title. Anything else is worth noticing, and a chip is how the header
-        notices it without a second row or a dialog.
-        """
+        """Apply the current connection status to the header."""
         state, text, hint = self._status()
         self.status_text.setText(text)
         self.status_text.setStyleSheet(STATUS_STYLE[state])
         self.status_text.setToolTip(hint)
 
-    # -- dialogs -----------------------------------------------------------
-
     def _dialog(self, title: str, message: str, detail: str = "") -> QMessageBox:
-        """A message box that inherits the window's palette instead of the system one."""
+        """Create a message box with the main window's palette."""
         box = QMessageBox(self)
         box.setWindowTitle(title)
         box.setIcon(QMessageBox.Icon.NoIcon)
@@ -1479,9 +1299,7 @@ class MainWindow(QMainWindow):
         box.setText(message)
         if detail:
             box.setInformativeText(detail)
-        # QMessageBox sizes itself to the text alone and settles on a column
-        # narrow enough to wrap mid-thought. An invisible row of the right
-        # width is the supported way to give it a floor.
+        # A spacer sets the minimum text width for the dialog.
         grid = box.layout()
         if isinstance(grid, QGridLayout):
             grid.addItem(
@@ -1495,14 +1313,13 @@ class MainWindow(QMainWindow):
 
     @staticmethod
     def _mark_danger(button: QPushButton) -> None:
-        # The style sheet is resolved once, when the button joins the box, so a
-        # name set afterwards only takes effect if the button is re-polished.
+        # Reapply the style sheet after assigning the button's object name.
         button.setObjectName("dangerButton")
         button.style().unpolish(button)
         button.style().polish(button)
 
     def _reset_counts(self) -> None:
-        """Archive and clear the device on screen, leaving the other one alone."""
+        """Archive and reset only the selected device."""
         view = self._view()
         stats = view.stats
         board = self.device == KEYBOARD_DEVICE
@@ -1567,8 +1384,7 @@ class MainWindow(QMainWindow):
                     tr("The picture {file} could not be written.").format(file=picture.name)
                 )
         except Exception as error:
-            # Nothing is cleared unless the whole archive is safely on disk, and
-            # a half-written pair is worse than none.
+            # Remove partial output and retain the counts if either file fails.
             if path is not None:
                 for leftover in (path, path.with_suffix(".png")):
                     try:
@@ -1587,7 +1403,7 @@ class MainWindow(QMainWindow):
         stats.reset()
         view.canvas.refresh_counts()
         self._refresh_summary()
-        # The wall now has one more picture on it than it knows about.
+        # Reload the gallery on the next visit.
         self.gallery.invalidate(path)
 
         done = self._dialog(
@@ -1604,8 +1420,6 @@ class MainWindow(QMainWindow):
         done.exec()
         if done.clickedButton() is show:
             self._show_page("gallery")
-
-    # -- tray --------------------------------------------------------------
 
     def _setup_tray(self) -> None:
         self.tray = QSystemTrayIcon(app_icon(), self)
@@ -1634,7 +1448,7 @@ class MainWindow(QMainWindow):
 
     def quit_app(self) -> None:
         self.quitting = True
-        # A zoom still waiting on its timer would be lost with the window.
+        # Flush any pending zoom change before exit.
         self._save_zoom()
         self.stats.save(force=True)
         self.gamepad_stats.save(force=True)
@@ -1657,8 +1471,6 @@ class MainWindow(QMainWindow):
             )
             self.settings.set("tray_hint_shown", True)
 
-    # -- sizing ------------------------------------------------------------
-
     def _layout_changed(self) -> None:
         view = self._view()
         layout_id = str(self.layout_combo.currentData())
@@ -1671,15 +1483,9 @@ class MainWindow(QMainWindow):
         view = self._view()
         viewport = view.scroll.viewport().size()
         if viewport.width() < 100 or viewport.height() < 100:
-            # Nothing worth measuring yet -- the window is still being put
-            # together. Leave the zoom where it is rather than write a guess
-            # into the settings that the first real resize has to undo.
+            # Wait for a usable viewport before measuring.
             return view.canvas.zoom
-        # A keyboard is wide and shallow, so filling the card is what it wants:
-        # it runs out of width long before it runs out of height. A pad is
-        # nearly the card's own shape, and a fit that fills the card leaves it
-        # pressed against every edge. Fitting it inside a share of the card
-        # instead keeps the margin it is drawn to sit in, at any window size.
+        # Allow for the viewport border and device-specific margins.
         width = round((viewport.width() - 4) * view.fit_share)
         height = round((viewport.height() - 4) * view.fit_share)
 
@@ -1687,8 +1493,8 @@ class MainWindow(QMainWindow):
             size = view.canvas.size_for_zoom(zoom)
             return size.width() <= width and size.height() <= height
 
-        # The projected size grows monotonically with the zoom, so bisect
-        # instead of walking every step of the range.
+        # Projected size grows monotonically with zoom, so binary search is
+        # sufficient.
         low, high = ZOOM_MIN, ZOOM_MAX
         if fits(high):
             return high
@@ -1701,13 +1507,7 @@ class MainWindow(QMainWindow):
         return low
 
     def _wheel_zoom(self, direction: int, pointer: QPointF | None = None) -> None:
-        """Scale the device on the whiteboard, and only the device.
-
-        The card the board sits on is furniture: it belongs to the window, and
-        a wheel turn is not allowed to resize it. So the zoom runs to the full
-        range whatever the viewport measures, and anything that no longer fits
-        is reached by dragging the board instead.
-        """
+        """Change the device scale while keeping the viewport fixed."""
         view = self._view()
         canvas = view.canvas
         step = max(3, round(canvas.zoom * 0.06))
@@ -1716,8 +1516,7 @@ class MainWindow(QMainWindow):
             return
         view.manual_zoom = True
 
-        # Where the pointer is over the board right now, as a share of it, so
-        # the same spot can be put back under the pointer afterwards.
+        # Remember the pointer position as a fraction of the old canvas size.
         viewport = view.scroll.viewport()
         if pointer is None:
             pointer = QPointF(viewport.width() * 0.5, viewport.height() * 0.5)
@@ -1726,38 +1525,30 @@ class MainWindow(QMainWindow):
         share_y = held.y() / max(1, canvas.height())
 
         canvas.set_zoom(target)
-        # Settings are fsynced when they are written, and a turn of the wheel
-        # is a dozen notches: the zoom it comes to rest on is the one worth
-        # keeping, so the write waits for the wheel to stop.
+        # Each settings write calls fsync. Save only the final wheel position.
         self._zoom_to_save = (view.zoom_key, target)
         self._zoom_save_timer.start()
         self._anchor(view, share_x, share_y, pointer)
-        # The board is going to move again in a few milliseconds. Standing the
-        # animations down for the length of the gesture is what the window
-        # already does for a drag, and a wheel turn asks the same of it.
+        # Pause animation during the gesture to leave time for geometry updates.
         self._pause_canvas()
 
     def _anchor(
         self, view: DeviceView, share_x: float, share_y: float, pointer: QPointF
     ) -> None:
-        """Put the share of the board that was under the pointer back under it."""
+        """Keep the same point of the device under the pointer."""
         canvas = view.canvas
         wanted_x = round(share_x * canvas.width() - pointer.x())
         wanted_y = round(share_y * canvas.height() - pointer.y())
         view.scroll.pan_to(wanted_x, wanted_y)
-        # The scroll area works its own ranges out once Qt has processed the
-        # resize; re-apply the same offset then, or a board grown past the
-        # card would snap back to the clamp the old range imposed.
+        # Qt recomputes scroll ranges after resize. Apply the offset again then.
         QTimer.singleShot(0, lambda: view.scroll.pan_to(wanted_x, wanted_y))
 
     def _enforce_zoom_fit(self) -> None:
-        # A hidden monitor has no viewport worth measuring; refitting against
-        # one would shrink the board to nothing behind the gallery's back.
+        # The hidden monitor has no reliable viewport dimensions.
         if hasattr(self, "pages") and self.pages.currentWidget() is not self.live_page:
             return
         view = self._view()
-        # Once the wheel has been touched the zoom is the user's: resizing the
-        # window pans the whiteboard, it never rescales what is on it.
+        # Preserve manual zoom across subsequent resizes.
         if view.manual_zoom:
             return
         target = self._max_fitting_zoom()
@@ -1766,15 +1557,13 @@ class MainWindow(QMainWindow):
             self.settings.set(view.zoom_key, target)
 
     def _save_zoom(self) -> None:
-        """Write back the zoom the wheel finished on, if it has not been."""
+        """Persist the last wheel zoom if it changed."""
         pending, self._zoom_to_save = self._zoom_to_save, None
         if pending is not None:
             self.settings.set(*pending)
 
     def _pause_canvas(self) -> None:
-        # Windows runs a modal loop while a window is dragged or resized, so
-        # every frame the canvas paints in that window is one the gesture has
-        # to wait behind. Park the animations until the pointer settles.
+        # Pause painting during the Windows move and resize loop.
         if not hasattr(self, "_idle_timer"):
             return
         self._view().canvas.suspend()
@@ -1794,7 +1583,7 @@ class MainWindow(QMainWindow):
             self._refit_timer.start()
 
     def _light_toggled(self, checked: bool) -> None:
-        """Switch the lighting of the device on screen, and remember it."""
+        """Save the lighting preference for the active device."""
         view = self._view()
         view.canvas.set_lighting(checked)
         self.settings.set(view.light_key, checked)
@@ -1806,9 +1595,8 @@ class MainWindow(QMainWindow):
             self.startup_toggle.blockSignals(True)
             self.startup_toggle.setChecked(not checked)
             self.startup_toggle.blockSignals(False)
-            # tr() on the reason as well: ours are in the table, and the ones
-            # Windows raises have already been put into the user's language
-            # by Windows, so either way it comes back saying the right thing.
+            # Localize app messages and pass through errors already translated by
+            # Windows.
             box = self._dialog(
                 tr("Startup Error", "startup"),
                 tr("The startup setting could not be changed."),
@@ -1816,8 +1604,6 @@ class MainWindow(QMainWindow):
             )
             box.addButton(tr("OK"), QMessageBox.ButtonRole.AcceptRole)
             box.exec()
-
-    # -- input -------------------------------------------------------------
 
     def on_key_press(self, key_id: str) -> None:
         self.stats.record(key_id)
@@ -1841,8 +1627,7 @@ class MainWindow(QMainWindow):
         self.pad_canvas.set_axes(left_x, left_y, right_x, right_y)
 
     def on_pad_connection(self, slot: int) -> None:
-        # A pad the reader can see is a pad the reader can read, whatever it
-        # had to say for itself when it started up.
+        # A connection update supersedes any startup error.
         self._pad_slot = slot
         self._errors.pop(GAMEPAD_DEVICE, None)
         if self.device == GAMEPAD_DEVICE:
@@ -1862,13 +1647,7 @@ class MainWindow(QMainWindow):
         self.favorite_card.set_value(f"{labels.get(key_id, key_id)}  ·  {compact_number(count)}")
 
     def on_hook_ready(self, message: str, params: dict | None = None) -> None:
-        """The keyboard hook, reporting how it went. Empty means it is up.
-
-        Both answers arrive here, and either one replaces whatever the header
-        was saying: the hook is the only thing that knows, and it is allowed
-        to take back a worry as well as raise one. The message is English and
-        is put into words when it is shown.
-        """
+        """Update keyboard status from the hook thread's startup result."""
         if message:
             self._errors[KEYBOARD_DEVICE] = (message, params or {})
         else:

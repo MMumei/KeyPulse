@@ -68,11 +68,10 @@ def normalize_key(vk_code: int, scan_code: int, flags: int) -> str | None:
 
 
 class GlobalKeyboardHook(threading.Thread):
-    """Counts physical key presses for as long as Windows lets it.
+    """Report physical key transitions from the Windows hook thread.
 
-    ``on_ready`` is called once, from this thread, the moment the hook is
-    either up or refused: an empty message means it is up, anything else is
-    the English sentence for what went wrong plus what fills it.
+    on_ready receives an empty message on success or a format string and
+    parameters on failure.
     """
 
     def __init__(
@@ -89,8 +88,7 @@ class GlobalKeyboardHook(threading.Thread):
         self._thread_id = 0
         self._callback_ref = None
         self._ready = threading.Event()
-        # The message stays English and keeps its numbers to one side, so the
-        # window can say it in whichever language it is running in.
+        # Defer translation and formatting to the UI thread.
         self.error: str | None = None
         self.error_params: dict = {}
         self._pressed: set[str] = set()
@@ -121,7 +119,7 @@ class GlobalKeyboardHook(threading.Thread):
                 key_id = normalize_key(data.vkCode, data.scanCode, data.flags)
                 if key_id:
                     if w_param in (WM_KEYDOWN, WM_SYSKEYDOWN):
-                        # Count physical presses, not Windows key-repeat events.
+                        # Ignore key repeats until the corresponding release.
                         if key_id not in self._pressed:
                             self._pressed.add(key_id)
                             self.on_press(key_id)
@@ -134,8 +132,7 @@ class GlobalKeyboardHook(threading.Thread):
         module = kernel32.GetModuleHandleW(None)
         self._hook = user32.SetWindowsHookExW(WH_KEYBOARD_LL, callback, module, 0)
         if not self._hook:
-            # ctypes.get_last_error() only works on a use_last_error=True
-            # library; ask Windows directly instead.
+            # This library was loaded without use_last_error.
             self.error_params = {"code": kernel32.GetLastError()}
             self.error = "Keyboard monitoring failed (Windows error {code})."
             self._ready.set()
@@ -151,15 +148,7 @@ class GlobalKeyboardHook(threading.Thread):
         self._hook = None
 
     def _announce(self) -> None:
-        """Say how it went, once, the moment it is known.
-
-        The window used to find out by waiting a fixed two seconds and then
-        asking, which cannot tell a hook that was refused from one that has
-        not finished going up yet. A machine busy enough to take longer than
-        that -- a cold boot with the app set to start with Windows -- read as
-        a failure, and nothing ever took it back: the header sat there saying
-        the keyboard had a problem while it was quietly counting every key.
-        """
+        """Notify the window of the installation result without a startup timeout."""
         if self.on_ready is not None:
             self.on_ready(self.error or "", dict(self.error_params))
 

@@ -1,17 +1,7 @@
-"""The gallery: every archived run, printed and filled into an album.
+"""Browse reset snapshots by device.
 
-A reset files two things next to each other -- a picture of the board as it
-stood and the counts behind it as JSON. Before, the only way to see either was
-to open the folder. This page prints the pictures instead and fills them in
-the order they were taken: the first run ever filed sits in the top left, the
-next goes beside it, and each row wraps onto the one below. Every run is
-mounted the same way -- cut mat, deep foot, the day and the size of the run
-written on the board under the picture -- and the rest of the counts are a
-click away. The keyboard and the pad each get their own wall, because a run
-only ever belongs to one of them.
-
-Nothing here writes to the archive except the delete button, and that asks
-first.
+Each JSON file supplies the counts and metadata. The matching PNG supplies both
+the thumbnail and the full-size preview.
 """
 
 from __future__ import annotations
@@ -68,8 +58,6 @@ from storage import (
 )
 
 
-# The wall's palette is the console's, one shade softer: a frame has to sit on
-# the page without competing with the picture inside it.
 INK = QColor("#183a32")
 MUTED = QColor("#7a8c86")
 FAINT = QColor("#a3b3ae")
@@ -78,20 +66,13 @@ MAT = QColor("#f6faf9")
 MAT_EDGE = QColor("#e8efec")
 FRAME_EDGE = QColor("#dfe8e4")
 FRAME_EDGE_HOVER = QColor("#8fc9bb")
-# The board a print is mounted on. Not flat white: it warms by a shade towards
-# the foot, which is the difference between a card and a piece of paper.
+# Frame background gradient.
 BOARD_HEAD = QColor("#ffffff")
 BOARD_FOOT = QColor("#f4f8f7")
-# The lip of the cut mat, as the shade it throws inwards over the picture's
-# own edge. Three hairlines of ink, fading: enough for the picture to sit in
-# the mount rather than on top of it, not enough to read as a border.
+# Inset shadow at the image edge.
 BEVEL_SHADE = (26, 13, 6)
 
-# One run on the wall is a print in a mount: the picture behind a cut mat, the
-# board around it, and the day it was filed written on the board underneath.
-# The foot is the deep margin, the way a photograph is actually mounted -- it
-# gives the label somewhere to sit that is not on top of the picture, and it
-# is what stops a wall of prints reading as a grid of plain white tiles.
+# Reserve space below the image for the date and total.
 PRINT_BORDER = 13
 PRINT_FOOT = 34
 PRINT_RADIUS = 12
@@ -100,23 +81,17 @@ GRID_GAP = 18
 WALL_MARGIN = 22
 LINE_BREAK = chr(10)
 
-# How wide one print asks to be. A row takes as many as the wall is wide
-# enough for and then shares the leftover evenly between them, so a print
-# lands near this width and the grid stays flush down both edges. A board is a
-# wide picture and a pad an almost square one, which is why they ask for
-# different widths: three boards, or four pads, across a window of the usual
-# size.
+# Target widths in logical pixels. Columns share the remaining space.
 TARGET_PRINT = {KEYBOARD_DEVICE: 390, GAMEPAD_DEVICE: 280}
-# ...and never much wider than it asked for, or a narrow window would answer
-# by blowing two prints up to fill it.
+# Limit enlargement in rows with few columns.
 WIDEST_PRINT = 1.15
-# The shape every print on a wall is cut to, before there is one to measure.
+# Fallback aspect ratios for archives without readable images.
 DEFAULT_RATIO = {KEYBOARD_DEVICE: 2.24, GAMEPAD_DEVICE: 1.15}
 RATIO_RANGE = (0.85, 2.95)
 
 
 def default_print_size(device: str) -> QSize:
-    """The size a print is cut to before the wall has been measured."""
+    """Estimate thumbnail size before the first layout pass."""
     width = TARGET_PRINT.get(device, 380)
     return QSize(width, max(90, round(width / DEFAULT_RATIO.get(device, 2.0))))
 
@@ -127,18 +102,10 @@ def open_folder(folder: Path) -> None:
 
 
 def reveal(path: Path) -> None:
-    """Open the folder a file is in, with the file itself picked out.
-
-    Explorer selects a file only when it is asked for by name, which no URL
-    can do, so this is the one place the gallery shells out. Anything that
-    goes wrong falls back to opening the folder -- which is all this used to
-    do, and is never worse than nothing.
-    """
+    """Select the file in Explorer or open its parent directory as a fallback."""
     if sys.platform == "win32":
         try:
-            # One command line rather than an argument list: /select, and the
-            # path are a single token to Explorer, and a path with a space in
-            # it has to reach it still quoted.
+            # Explorer expects /select, and the quoted path in a single argument.
             subprocess.run(
                 f'explorer /select,"{path}"',
                 check=False,
@@ -168,12 +135,7 @@ def mono_font(size: int) -> QFont:
 
 
 def _moment(value: Any) -> datetime | None:
-    """An ISO stamp -- or a bare date -- as a naive local datetime.
-
-    Snapshots written on a machine with one offset can be read on the same
-    machine with another (a laptop that flew), so the two ends of a run are
-    compared with their offsets dropped rather than half-applied.
-    """
+    """Parse ISO dates and timestamps, keeping local clock time without the offset."""
     if not isinstance(value, str) or not value:
         return None
     try:
@@ -209,7 +171,7 @@ def _span(start: datetime | None, end: datetime | None) -> str:
 
 @dataclass
 class Snapshot:
-    """One archived run: the file pair on disk and the few fields we show."""
+    """A snapshot's file paths and display metadata."""
 
     json_path: Path
     image_path: Path | None
@@ -225,9 +187,7 @@ class Snapshot:
     ranking: list[tuple[str, int]]
     text: str
     number: int = 0
-    # The picture's width over its height. The wall cuts every print on it to
-    # one shape, and that shape is measured from the pictures themselves --
-    # a 60% board is not the same picture as a full one.
+    # The grid uses a common aspect ratio for all cards.
     ratio: float = 0.0
 
     @classmethod
@@ -250,8 +210,7 @@ class Snapshot:
         started = _moment(data.get("started_at"))
         day_only = False
         if started is None:
-            # Archives filed before the start was recorded still know which day
-            # they opened on; dating them by that beats leaving the label blank.
+            # Older snapshots have a first day but no start timestamp.
             started = _moment(first_day)
             day_only = started is not None
 
@@ -289,7 +248,7 @@ class Snapshot:
 
     @property
     def counted(self) -> str:
-        """How much this run counted, in the words its device is counted in."""
+        """Format the total with the device's unit."""
         pad = self.device == GAMEPAD_DEVICE
         return tr("{total} presses" if pad else "{total} keystrokes").format(
             total=f"{self.total:,}"
@@ -297,7 +256,7 @@ class Snapshot:
 
     @property
     def spread(self) -> str:
-        """How many separate keys or buttons that was spread across."""
+        """Format the number of distinct keys or buttons."""
         pad = self.device == GAMEPAD_DEVICE
         return tr("{count} buttons" if pad else "{count} keys").format(count=self.distinct)
 
@@ -307,7 +266,7 @@ class Snapshot:
 
     @property
     def date_text(self) -> str:
-        """The day this run was filed -- the only thing the wall says about it."""
+        """Format the archive date for the thumbnail label."""
         moment = self.archived_at or self.started_at
         if moment is not None:
             return f"{moment:%Y-%m-%d}"
@@ -315,20 +274,11 @@ class Snapshot:
 
 
 def read_snapshots() -> dict[str, list[Snapshot]]:
-    """Every readable archive, per device, oldest first and numbered to match.
-
-    The wall is filled the way an album is: the first run ever filed takes the
-    top left corner, the next one goes to its right, and each new one lands
-    after the last. Reading them newest first put every new picture in the
-    corner and shuffled all the others along behind it, so the wall never
-    looked the same twice.
-    """
+    """Group snapshots by device and assign numbers in chronological order."""
     walls: dict[str, list[Snapshot]] = {KEYBOARD_DEVICE: [], GAMEPAD_DEVICE: []}
     seen: set[str] = set()
     for path in archive_files():
-        # A run is its file name. The device folders are read before the
-        # archive folder around them, so a copy that could not be moved down
-        # into its folder is not hung a second time beside the one that was.
+        # Prefer a file in a device directory over a duplicate in the archive root.
         if path.name.casefold() in seen:
             continue
         seen.add(path.name.casefold())
@@ -336,7 +286,7 @@ def read_snapshots() -> dict[str, list[Snapshot]]:
         if snapshot is not None:
             walls[snapshot.device].append(snapshot)
     for wall in walls.values():
-        # Undated files sort last so a missing stamp never claims No. 1.
+        # Use the filename to break timestamp ties.
         wall.sort(key=lambda item: (item.archived_at or datetime.min, item.json_path.name))
         for index, snapshot in enumerate(wall, start=1):
             snapshot.number = index
@@ -344,7 +294,7 @@ def read_snapshots() -> dict[str, list[Snapshot]]:
 
 
 def picture_ratio(path: Path) -> float:
-    """A picture's width over its height, from its header alone."""
+    """Read the aspect ratio from the image header."""
     size = QImageReader(str(path)).size()
     if size.isValid() and size.width() > 0 and size.height() > 0:
         return size.width() / size.height()
@@ -352,7 +302,7 @@ def picture_ratio(path: Path) -> float:
 
 
 def archive_files() -> list[Path]:
-    """Every archived run in the folder in use, each device's folder first."""
+    """List JSON candidates in device folders and the legacy archive root."""
     found: list[Path] = []
     for folder in current_snapshot_folders():
         try:
@@ -363,14 +313,7 @@ def archive_files() -> list[Path]:
 
 
 def archive_mark() -> tuple[int, int]:
-    """A cheap stamp of the archive folder: how many runs, and changed when.
-
-    The wall is rebuilt only when something moved, and something moved has
-    to include a file that arrived without this window filing it -- a run
-    adopted from an older folder at startup, or one dropped in by hand.
-    Without that the wall could sit on an answer it cached before the
-    pictures were there.
-    """
+    """Return the file count and latest modification time for cache invalidation."""
     filed = archive_files()
     try:
         return len(filed), max((path.stat().st_mtime_ns for path in filed), default=0)
@@ -379,7 +322,7 @@ def archive_mark() -> tuple[int, int]:
 
 
 def load_thumbnail(path: Path, box: QSize) -> QPixmap | None:
-    """Decode the picture straight to thumbnail size, not full size then down."""
+    """Request a scaled image from the decoder."""
     reader = QImageReader(str(path))
     reader.setAutoTransform(True)
     size = reader.size()
@@ -392,7 +335,7 @@ def load_thumbnail(path: Path, box: QSize) -> QPixmap | None:
 
 
 def paint_board(painter: QPainter, body: QRectF, radius: float, edge: QColor) -> None:
-    """The board a print is mounted on, painted before anything sits on it."""
+    """Paint the background of a thumbnail frame."""
     board = QLinearGradient(body.topLeft(), body.bottomLeft())
     board.setColorAt(0.0, BOARD_HEAD)
     board.setColorAt(1.0, BOARD_FOOT)
@@ -402,12 +345,7 @@ def paint_board(painter: QPainter, body: QRectF, radius: float, edge: QColor) ->
 
 
 def paint_bevel(painter: QPainter, window: QRectF, radius: float) -> None:
-    """The lip of the cut mat, over whatever was fitted into the window.
-
-    Painted last, and only ever inwards: the picture is dropped into the
-    opening square, and these three fading hairlines are what give the mat a
-    thickness for it to sit behind.
-    """
+    """Draw the inset border after the picture so the bevel remains visible."""
     painter.setBrush(Qt.BrushStyle.NoBrush)
     for step, alpha in enumerate(BEVEL_SHADE):
         shade = QColor(INK)
@@ -419,19 +357,14 @@ def paint_bevel(painter: QPainter, window: QRectF, radius: float) -> None:
 
 
 def fit_inside(painter: QPainter, window: QRectF, radius: float) -> None:
-    """Clip to the mat's opening, so a picture cannot spill past its corners."""
+    """Clip the image to the frame opening."""
     corners = QPainterPath()
     corners.addRoundedRect(window, radius, radius)
     painter.setClipPath(corners)
 
 
 class FlowLayout(QLayout):
-    """Prints fill a row from the left and wrap onto the next, like words.
-
-    Flush left rather than centred: a half-empty last row floating in the
-    middle of the wall breaks the column the eye follows down the left
-    edge, and an album is read down its left edge.
-    """
+    """Lay out cards from left to right and wrap at the available width."""
 
     def __init__(self, parent: QWidget | None = None, spacing: int = 22) -> None:
         super().__init__(parent)
@@ -505,7 +438,7 @@ class FlowLayout(QLayout):
 
 
 class FrameCard(QFrame):
-    """One run on the wall, mounted: the picture, the mat, and the label."""
+    """A clickable thumbnail with its archive date and total."""
 
     clicked = Signal(object)
 
@@ -533,7 +466,7 @@ class FrameCard(QFrame):
         )
 
     def set_print_size(self, size: QSize) -> None:
-        """Cut this print to the size the wall has room for."""
+        """Resize the picture area and its frame."""
         size = QSize(max(120, size.width()), max(80, size.height()))
         if size == self._print:
             return
@@ -544,24 +477,22 @@ class FrameCard(QFrame):
         if self._thumb is not None and (
             self._decoded.width() < size.width() or self._decoded.height() < size.height()
         ):
-            # The print outgrew the pixels it was decoded with. Decoding again
-            # is cheap; blowing the old ones up shows.
+            # Decode again when the cached image is too small.
             self._thumb = None
             self.is_loaded = False
         self.update()
 
     def load(self) -> None:
-        """Decode this print's picture. The wall calls it a few prints a tick."""
+        """Load this card's thumbnail during a scheduled batch."""
         if self.is_loaded:
             return
         self.is_loaded = True
         if self.snapshot.image_path is not None:
-            # Decoded at twice the print, so a HiDPI screen has pixels to spare.
+            # Decode at twice the logical width for high-DPI displays.
             box = QSize(self._print.width() * 2, self._print.height() * 2)
             self._thumb = load_thumbnail(self.snapshot.image_path, box)
             if self._thumb is not None:
                 self._decoded = self._thumb.size()
-                # The ratio maps those extra pixels back down to the print.
                 self._thumb.setDevicePixelRatio(
                     max(
                         1.0,
@@ -589,8 +520,7 @@ class FrameCard(QFrame):
         painter.setRenderHint(QPainter.RenderHint.Antialiasing)
         painter.setRenderHint(QPainter.RenderHint.SmoothPixmapTransform)
 
-        # A lifted print throws a slightly longer shadow; both are painted as
-        # stacked translucent rectangles, the way the console's cards are.
+        # Extend the shadow on hover.
         lift = 3 if self._hover else 0
         body = QRectF(0.5, 0.5, self.width() - 1, self.height() - 1).translated(0, -lift)
         painter.setPen(Qt.PenStyle.NoPen)
@@ -607,8 +537,7 @@ class FrameCard(QFrame):
 
         paint_board(painter, body, PRINT_RADIUS, FRAME_EDGE_HOVER if self._hover else FRAME_EDGE)
 
-        # The mat, cut deeper at the foot than at the head, so the picture sits
-        # above the middle of the board and the label has a margin of its own.
+        # Leave the lower margin for the label.
         window = body.adjusted(PRINT_BORDER, PRINT_BORDER, -PRINT_BORDER, -PRINT_FOOT)
         painter.setBrush(MAT)
         painter.setPen(QPen(MAT_EDGE, 1))
@@ -625,9 +554,7 @@ class FrameCard(QFrame):
             self._print_label(painter, body)
             return
 
-        # The picture keeps its own shape inside the mat, so a board filed in
-        # one layout never comes out stretched into the shape of another, and
-        # it is clipped to the opening rather than laid over it.
+        # Preserve the source aspect ratio when the layout differs from the grid.
         ratio = self._thumb.devicePixelRatio() or 1.0
         picture = QRectF(0, 0, self._thumb.width() / ratio, self._thumb.height() / ratio)
         picture.moveCenter(window.center())
@@ -639,14 +566,7 @@ class FrameCard(QFrame):
         self._print_label(painter, body)
 
     def _print_label(self, painter: QPainter, body: QRectF) -> None:
-        """What the board says under the picture: the day, and how much of it.
-
-        Two short things on one line, the way a print is labelled under the
-        mount rather than across the picture: the day it was filed on the
-        left, the size of the run on the right. Everything else about it --
-        which number it is, which keys carried it -- is one click away, and
-        repeating that under every print only made the grid noisy.
-        """
+        """Draw the date and total on one line below the image."""
         foot = QRectF(
             body.left() + PRINT_BORDER + 1,
             body.bottom() - PRINT_FOOT,
@@ -667,12 +587,11 @@ class FrameCard(QFrame):
 
 
 class EmptyWall(QWidget):
-    """What an empty room says, in an empty frame."""
+    """Placeholder for an empty device archive."""
 
     def __init__(self, parent: QWidget | None = None) -> None:
         super().__init__(parent)
-        # Held in English and put into words as they are painted, so the
-        # notice follows the language switch without being rebuilt.
+        # Translate at paint time so a language switch updates the notice.
         self.lines = ("Nothing is hanging here yet", "")
         self.setMinimumHeight(300)
 
@@ -715,15 +634,9 @@ class EmptyWall(QWidget):
 
 
 class Wall(QWidget):
-    """The prints themselves, wrapped left to right, growing tall enough to scroll.
+    """Scrollable grid of snapshot cards with an empty-state overlay."""
 
-    The empty-room notice is a child rather than another item in the flow, so
-    an empty wall stays exactly as tall as the view instead of scrolling.
-    """
-
-    # A new width means every print on the wall has to be re-cut before the
-    # wall can say how tall it now is, and only the page knows how to cut
-    # them, so it is told first and asked for the height afterwards.
+    # The page recalculates card sizes when the available width changes.
     resized = Signal()
 
     def __init__(self, parent: QWidget | None = None) -> None:
@@ -732,10 +645,7 @@ class Wall(QWidget):
         self.flow.setContentsMargins(WALL_MARGIN, WALL_MARGIN + 4, WALL_MARGIN, WALL_MARGIN + 4)
         self.empty = EmptyWall(self)
         self.empty.hide()
-        # Whether the notice is the thing on show. Not the same question as
-        # whether it is on screen: the page is filled in before it is brought
-        # to the front, so for the whole of that stretch the notice is what
-        # the wall is showing and isVisible() still answers False.
+        # Track the empty state independently of the parent's visibility.
         self.showing_empty = False
 
     def show_empty(self, device: str) -> None:
@@ -751,12 +661,7 @@ class Wall(QWidget):
 
     def resizeEvent(self, event) -> None:  # noqa: N802
         super().resizeEvent(event)
-        # The notice is stretched over the wall whether or not it is on screen
-        # yet. Switching to the gallery resizes the wall from whatever size it
-        # was built at up to the width of the card, and that resize arrives
-        # while the page is still behind the monitor -- so gating this on
-        # isVisible() left the notice at its build size, parked in the top
-        # left corner of an otherwise blank card.
+        # The first resize can occur before the page becomes visible.
         self.empty.setGeometry(self.rect())
         self.resized.emit()
         if self.showing_empty:
@@ -766,7 +671,7 @@ class Wall(QWidget):
 
 
 class RankingStrip(QWidget):
-    """The busiest few keys of a run, as a short bar chart."""
+    """Bar chart of the most frequently used controls in a snapshot."""
 
     ROWS = 7
 
@@ -815,7 +720,7 @@ class RankingStrip(QWidget):
 
 
 class FramedPicture(QWidget):
-    """The exhibit itself, matted and fitted to whatever room it is given."""
+    """Full snapshot preview scaled to fit the detail page."""
 
     def __init__(self, parent: QWidget | None = None) -> None:
         super().__init__(parent)
@@ -857,7 +762,7 @@ class FramedPicture(QWidget):
 
 
 class LabelRow(QWidget):
-    """One line of the wall label: a caption on the left, its value on the right."""
+    """One caption and value in the snapshot details."""
 
     def __init__(self, caption: str = "", parent: QWidget | None = None) -> None:
         super().__init__(parent)
@@ -880,7 +785,7 @@ class LabelRow(QWidget):
 
 
 class DetailPage(QWidget):
-    """One exhibit, close up: the picture, its label, and the file behind it."""
+    """Show the image, ranking, metadata and raw JSON for a snapshot."""
 
     back_requested = Signal()
     deleted = Signal()
@@ -1012,8 +917,7 @@ class DetailPage(QWidget):
         self.rows["days"].set_value(days)
         self.rows["total"].set_value(snapshot.counted)
         self.rows["distinct"].set_value(snapshot.spread)
-        # Archives from before the layout was recorded name the device alone
-        # rather than repeating it as its own model.
+        # Older snapshots may omit the layout name.
         name = tr("Gamepad") if pad else tr("Keyboard")
         model = tr(snapshot.layout_name)
         self.rows["device"].set_value(f"{name}  ·  {model}" if model else name)
@@ -1022,12 +926,10 @@ class DetailPage(QWidget):
         self.json_view.verticalScrollBar().setValue(0)
 
     def retranslate(self) -> None:
-        """Say the exhibit again, label and all, in the language now in force."""
+        """Refresh translated labels for the selected snapshot."""
         self.wording.apply()
         if self.snapshot is not None:
             self.show_snapshot(self.snapshot)
-
-    # -- actions -----------------------------------------------------------
 
     def _copy_json(self) -> None:
         if self.snapshot is None:
@@ -1064,9 +966,7 @@ class DetailPage(QWidget):
         box.exec()
         if box.clickedButton() is not confirm:
             return
-        # Taking it off the wall has to take it off the disk, in every folder
-        # at once: a copy left behind in an older one is adopted back at the
-        # next start, and the exhibit the user just deleted comes back.
+        # Delete legacy copies too, or startup migration will restore the snapshot.
         beaten = remove_snapshot(snapshot.json_path)
         if beaten:
             failed = QMessageBox(self)
@@ -1083,7 +983,7 @@ class DetailPage(QWidget):
 
 
 class GalleryPage(QWidget):
-    """The room: a wall per device, and the exhibit a click opens."""
+    """Switch between the device archives and a selected snapshot."""
 
     def __init__(self, parent: QWidget | None = None) -> None:
         super().__init__(parent)
@@ -1101,8 +1001,7 @@ class GalleryPage(QWidget):
         page.addWidget(self._build_bar())
 
         self.stack = QStackedWidget()
-        # The window paints this card's shadow for it, the way it does the
-        # monitor's, so it is kept where the window can reach it.
+        # The main window draws this card's shadow.
         panel = self.panel = QFrame()
         panel.setObjectName("wallPanel")
         panel_box = QVBoxLayout(panel)
@@ -1124,13 +1023,10 @@ class GalleryPage(QWidget):
         self.stack.addWidget(self.detail)
         page.addWidget(self.stack, 1)
 
-        # Thumbnails are decoded a few per tick, so a wall of fifty pictures
-        # never freezes the switch onto it.
+        # Decode thumbnails in small batches between UI events.
         self._loader = QTimer(self)
         self._loader.setInterval(16)
         self._loader.timeout.connect(self._load_some)
-
-    # -- construction ------------------------------------------------------
 
     def _build_bar(self) -> QFrame:
         bar = QFrame()
@@ -1178,18 +1074,13 @@ class GalleryPage(QWidget):
         folder.setObjectName("ghostButton")
         folder.setCursor(QCursor(Qt.CursorShape.PointingHandCursor))
         self.wording.label(folder, "FOLDER", "Open the folder this wall is filed in")
-        # The wall on screen and the folder on disk are the same shelf, so the
-        # button opens the one belonging to the device being shown. Before the
-        # first RESET neither exists yet, and asking Explorer to open a path
-        # that is not there does nothing at all.
+        # The device folder may not exist before the first reset.
         folder.clicked.connect(lambda: open_folder(ensure_snapshot_dir(self.device)))
         row.addWidget(folder)
         return bar
 
-    # -- wall --------------------------------------------------------------
-
     def invalidate(self, fresh: Path | None = None) -> None:
-        """A run was filed or removed: rebuild the wall the next time it shows."""
+        """Reload the archive next time the grid is shown."""
         self._stale = True
         if fresh is not None:
             self._fresh = fresh
@@ -1213,12 +1104,7 @@ class GalleryPage(QWidget):
         self.stack.setCurrentIndex(0)
 
     def retranslate(self) -> None:
-        """Say the room again, in the language now in force.
-
-        The count beside the switch, the notice on an empty wall and the
-        tooltip on every print are all written while the wall is being filled,
-        so the wall is simply filled again.
-        """
+        """Refresh the archive count, empty state and detail labels."""
         self.wording.apply()
         self.detail.retranslate()
         self._rebuild()
@@ -1228,7 +1114,7 @@ class GalleryPage(QWidget):
         self.stack.setCurrentIndex(1)
 
     def opened(self, device: str | None = None) -> None:
-        """Called when the page comes on screen."""
+        """Refresh the archive when the gallery becomes visible."""
         self.refresh()
         if device is not None and device != self.device:
             self.show_device(device)
@@ -1236,14 +1122,7 @@ class GalleryPage(QWidget):
             self.show_wall()
 
     def _print_size(self, snapshots: list[Snapshot]) -> QSize:
-        """How big one print is on this wall, and so how many fit in a row.
-
-        A row takes as many prints as the wall is wide enough for and then
-        shares the leftover evenly between them, so the grid ends flush on
-        both edges instead of trailing off. Every print on a wall is cut to
-        one shape -- the shape the pictures on it actually are -- so the
-        rows line up and a picture is never stretched to fit.
-        """
+        """Size cards from the available width and median image aspect ratio."""
         room = max(260, self.wall.width() - WALL_MARGIN * 2)
         asked = TARGET_PRINT.get(self.device, 380) + PRINT_BORDER * 2
         columns = max(1, int((room + GRID_GAP) // (asked + GRID_GAP)))
@@ -1255,7 +1134,7 @@ class GalleryPage(QWidget):
         return QSize(width, max(90, round(width / ratio)))
 
     def _fit_prints(self) -> None:
-        """Re-cut every print on the wall to the width the wall now has."""
+        """Resize the current grid to fit the viewport."""
         if not self.cards:
             return
         size = self._print_size([card.snapshot for card in self.cards])
@@ -1266,12 +1145,12 @@ class GalleryPage(QWidget):
             changed = changed or card.size() != was
         if changed:
             self.wall.flow.invalidate()
-            # A print that grew wants its picture decoded again, larger.
+            # Reload thumbnails that need a higher resolution.
             if not self._loader.isActive():
                 self._loader.start()
 
     def _show_fresh(self) -> None:
-        """Scroll to the run just filed: it is the last print, not the first."""
+        """Scroll to the most recently saved snapshot after layout."""
         card = next((card for card in self.cards if card.fresh), None)
         if card is not None:
             self.scroll.ensureWidgetVisible(card, 0, 40)
@@ -1307,8 +1186,7 @@ class GalleryPage(QWidget):
         self.wall.setMinimumHeight(layout.heightForWidth(max(1, self.wall.width())))
         self._loader.start()
         if any(card.fresh for card in self.cards):
-            # The album is filled oldest first, so the run just filed is at
-            # the end of it -- worth scrolling to, once the wall is laid out.
+            # Wait for layout to update the scroll range.
             QTimer.singleShot(0, self._show_fresh)
         else:
             self.scroll.verticalScrollBar().setValue(0)

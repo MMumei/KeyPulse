@@ -17,20 +17,14 @@ SNAPSHOT_DIR_NAME = "snapshots"
 
 
 def _program_dir() -> Path:
-    """The folder the program itself sits in, frozen into an exe or not."""
+    """Return the directory containing the executable or source module."""
     if getattr(sys, "frozen", False):
         return Path(sys.executable).resolve().parent
     return Path(__file__).resolve().parent
 
 
 def _writable(folder: Path) -> bool:
-    """Whether KeyPulse could really keep its files in this folder.
-
-    Asked rather than assumed: on Windows a folder can exist and still refuse
-    to be written to, and the answer decides where everything the program owns
-    is going to live. The probe is made and removed under a unique name, so
-    two copies starting at once cannot delete each other's.
-    """
+    """Test write access with a unique temporary file."""
     try:
         folder.mkdir(parents=True, exist_ok=True)
         handle, probe = tempfile.mkstemp(prefix=f".{APP_NAME.lower()}-", suffix=".test", dir=folder)
@@ -42,16 +36,10 @@ def _writable(folder: Path) -> bool:
 
 
 def _home_candidates() -> list[Path]:
-    """Every folder KeyPulse has kept its files in, the one in use first.
+    """List current and legacy data directories in lookup order.
 
-    The working directory is on this list because it is where the earliest
-    builds wrote, and it is the reason a wall of pictures could go blank
-    overnight: Windows starts the app from a different working directory at
-    boot than a double click gives it, so "snapshots" pointed somewhere else
-    every time. D:/KeyPulse is here for the same reason -- one build filed
-    everything into a folder of its own on the D: drive, which is nowhere the
-    user put the program. Nothing below is relative any more: the list is kept
-    only so files left in an older folder can be found and brought home.
+    Early versions used the working directory, which can differ between a manual
+    launch and startup at sign-in.
     """
     homes = [_choose_home(), _program_dir(), Path("D:/") / APP_NAME]
     local = os.environ.get("LOCALAPPDATA")
@@ -70,24 +58,7 @@ def _home_candidates() -> list[Path]:
 
 
 def _choose_home() -> Path:
-    """The folder KeyPulse keeps its files in: the one the program sits in.
-
-    stats.json, settings.json and the snapshots folder all land beside
-    KeyPulse.exe, where whoever ran it can find them. Nothing is filed into a
-    folder of the program's own choosing on a drive the user never named:
-    a copy of the program carries its own counts, and deleting the folder
-    deletes all of it, which is what someone handed a program expects.
-
-    This is the program's folder worked out from sys.executable, not the
-    working directory. The two are not the same thing, and following the
-    second is what once made a wall of pictures go blank overnight: Windows
-    hands the app a different working directory at boot than a double click
-    does, so a relative "snapshots" pointed somewhere new every start.
-
-    A program that cannot write beside itself -- dropped into Program Files,
-    run off a read-only share -- still has to start, so that one case falls
-    back to the user's own AppData.
-    """
+    """Prefer the program directory, then Local AppData, then ~/.keypulse."""
     program = _program_dir()
     if _writable(program):
         return program
@@ -101,28 +72,17 @@ DATA_DIR = _choose_home()
 STATS_PATH = DATA_DIR / "stats.json"
 SETTINGS_PATH = DATA_DIR / "settings.json"
 
-# The two things KeyPulse counts. The keyboard keeps the top level of
-# stats.json it has always had; anything else lives under "devices", so a file
-# written by an older build still loads and an older build still reads this one.
+# Keep keyboard counts at the root for compatibility with older stats files.
 KEYBOARD_DEVICE = "keyboard"
 GAMEPAD_DEVICE = "gamepad"
 DEVICES = (KEYBOARD_DEVICE, GAMEPAD_DEVICE)
 
-# One folder per device inside snapshots/, so the archive is two walls on disk
-# the way it is two walls on screen, and a folder full of pictures is a folder
-# of one device's pictures. The names are English and fixed: they are on disk,
-# where the language the window is speaking has never reached.
+# Folder names are independent of the display language.
 DEVICE_FOLDER = {KEYBOARD_DEVICE: "keyboard", GAMEPAD_DEVICE: "gamepad"}
 
 
 class DataFolderError(RuntimeError):
-    """KeyPulse cannot use the folder it keeps everything in.
-
-    Raised before there is a window, and shown by whoever catches it. So it
-    carries the sentence as English plus what fills it, the way the hooks
-    carry theirs, rather than as a finished string: the language was chosen
-    before this could go wrong, and the box that reports it should speak it.
-    """
+    """Carry the error template and values to the localized startup dialog."""
 
     def __init__(self, folder: Path, reason: object) -> None:
         super().__init__(f"KeyPulse cannot use its folder {folder}: {reason}")
@@ -140,17 +100,17 @@ def ensure_data_dir() -> Path:
 
 
 def snapshot_dir() -> Path:
-    """The archive: one folder per device inside it, and nothing else."""
+    """Return the root of the current snapshot archive."""
     return DATA_DIR / SNAPSHOT_DIR_NAME
 
 
 def device_snapshot_dir(device: str) -> Path:
-    """The folder one device's archived runs are filed into."""
+    """Return the snapshot directory for one device."""
     return snapshot_dir() / DEVICE_FOLDER.get(device, DEVICE_FOLDER[KEYBOARD_DEVICE])
 
 
 def ensure_snapshot_dir(device: str | None = None) -> Path:
-    """The archive folder, or one device's folder inside it, made if missing."""
+    """Create the requested snapshot directory if needed."""
     ensure_data_dir()
     directory = snapshot_dir() if device is None else device_snapshot_dir(device)
     directory.mkdir(parents=True, exist_ok=True)
@@ -158,19 +118,13 @@ def ensure_snapshot_dir(device: str | None = None) -> Path:
 
 
 def current_snapshot_folders() -> list[Path]:
-    """Where the archive in use is read from: each device's folder, then the
-    archive folder itself, which is where every build before the folders put
-    everything. A run is read out of the first folder it turns up in."""
+    """Search device folders before the legacy flat archive."""
     archive = snapshot_dir()
     return [archive / name for name in DEVICE_FOLDER.values()] + [archive]
 
 
 def archive_device(path: Path) -> str | None:
-    """Which device filed this run, or None if the file is not a run at all.
-
-    An archive from before there was a second device names no device, and the
-    keyboard is the one that filed it.
-    """
+    """Read the device ID, defaulting to keyboard for older snapshots."""
     try:
         with path.open("r", encoding="utf-8") as handle:
             data = json.load(handle)
@@ -183,18 +137,12 @@ def archive_device(path: Path) -> str | None:
 
 
 def is_archive(path: Path) -> bool:
-    """Whether this file is a run KeyPulse filed, rather than any other JSON."""
+    """Check whether a JSON file contains a KeyPulse snapshot."""
     return archive_device(path) is not None
 
 
 def _move_run(source: Path, target: Path) -> bool:
-    """Move one run -- the counts and the picture beside them -- in one piece.
-
-    A run is two files under one name, so half a move is worse than none: a
-    .json that has arrived without its .png hangs in the gallery as an exhibit
-    with a missing picture. The picture goes first and is put back if the
-    counts cannot follow it.
-    """
+    """Move a snapshot and restore the image if moving the JSON fails."""
     picture, moved = source.with_suffix(".png"), None
     if picture.exists():
         try:
@@ -215,14 +163,7 @@ def _move_run(source: Path, target: Path) -> bool:
 
 
 def file_loose_runs() -> list[Path]:
-    """Move runs lying loose in the archive down into their device's folder.
-
-    Every build before the folders wrote straight into snapshots/, so an
-    archive that has been going a while is a single heap of files with two
-    devices mixed through it. Each one names the device that filed it, which
-    is all it takes to sort them; a name already taken in the folder below is
-    left alone rather than overwritten.
-    """
+    """Sort legacy snapshots into device folders without overwriting existing files."""
     archive = snapshot_dir()
     try:
         loose = sorted(archive.glob("keypulse*.json"))
@@ -246,7 +187,7 @@ def file_loose_runs() -> list[Path]:
 
 
 def legacy_data_dirs() -> list[Path]:
-    """The older homes, the one in use left out."""
+    """List distinct legacy directories, excluding the active data directory."""
     def settled(path: Path) -> Path:
         try:
             return path.resolve()
@@ -263,16 +204,7 @@ def legacy_data_dirs() -> list[Path]:
 
 
 def adopt_orphaned_snapshots(sources: Iterable[Path] | None = None) -> list[Path]:
-    """Bring runs filed into an older folder into the one in use.
-
-    Moving the data folder used to take the whole gallery with it: the
-    pictures were still on disk, just not where the wall was looking. Every
-    run found in an older home is copied into the current archive, under the
-    folder of the device that filed it -- a name already there is left alone,
-    so this is safe to run at every start, never overwrites a picture, and
-    never deletes the original. It is the reason the wall cannot go blank
-    again when the folder moves.
-    """
+    """Copy missing snapshots from old directories, preserving the originals."""
     homes = list(sources) if sources is not None else legacy_data_dirs()
     adopted: list[Path] = []
     for home in homes:
@@ -306,15 +238,7 @@ def adopt_orphaned_snapshots(sources: Iterable[Path] | None = None) -> list[Path
 
 
 def adopt_orphaned_state() -> list[Path]:
-    """Bring the counts and the settings home from an older folder.
-
-    The archive can be copied file by file because every run is its own file.
-    stats.json and settings.json are one live file each, so there is nothing
-    to merge and only one question worth asking: which copy was written last.
-    That one is the one the user was still using, and it is brought across
-    only when it is newer than what the folder in use holds -- so this does
-    nothing at all on the second start, and nothing ever on a fresh machine.
-    """
+    """Import the newest copy of each state file if it is newer than the local one."""
     adopted: list[Path] = []
     for name in ("stats.json", "settings.json"):
         target = DATA_DIR / name
@@ -336,7 +260,7 @@ def adopt_orphaned_state() -> list[Path]:
 
 
 def _written_at(path: Path) -> float:
-    """When a file was last written, as a timestamp; 0.0 if it is not there."""
+    """Return the modification time or zero if the file is unavailable."""
     try:
         return path.stat().st_mtime
     except OSError:
@@ -344,11 +268,7 @@ def _written_at(path: Path) -> float:
 
 
 def snapshot_folders() -> list[Path]:
-    """Every folder KeyPulse would read an archived run out of, in use first.
-
-    Each home is its two device folders plus the archive folder itself, which
-    is where every build before the folders wrote.
-    """
+    """List device and flat archive directories for current and legacy locations."""
     folders: list[Path] = []
     for home in [DATA_DIR] + legacy_data_dirs():
         archive = home / SNAPSHOT_DIR_NAME
@@ -358,16 +278,10 @@ def snapshot_folders() -> list[Path]:
 
 
 def remove_snapshot(path: Path) -> list[tuple[Path, OSError]]:
-    """Delete one archived run everywhere KeyPulse would find it again.
+    """Delete matching JSON and PNG files from all known snapshot locations.
 
-    The file name is the run: the counts and the picture beside them. Deleting
-    only the copy the wall happened to read is not a deletion -- the same run
-    can be sitting in a folder an older build used, and the next start adopts
-    that one straight back, so the exhibit the user took down reappears. It
-    has to go from every folder on the list at once.
-
-    Returns what could not be deleted, so the caller can say which; a file
-    that was not there in the first place is not a failure.
+    Removing every copy prevents reimport at startup. Return the paths and errors
+    for files that could not be removed.
     """
     stem = path.stem
     beaten: list[tuple[Path, OSError]] = []
@@ -415,7 +329,7 @@ def _write_json_atomic(path: Path, data: dict[str, Any]) -> None:
 
 
 def _section(document: dict[str, Any], device: str) -> dict[str, Any]:
-    """The part of stats.json one device owns."""
+    """Select the stats section for one device."""
     if device == KEYBOARD_DEVICE:
         return document
     devices = document.get("devices")
@@ -432,8 +346,7 @@ class StatsStore:
     total: int = 0
     dirty: bool = False
     device: str = KEYBOARD_DEVICE
-    # When the run on screen began: the first press after the last reset.
-    # None until that press lands, so a run is never dated before it started.
+    # A run starts with the first press after reset.
     started_at: str | None = None
 
     @staticmethod
@@ -491,13 +404,10 @@ class StatsStore:
         moment: datetime | None = None,
         extra: dict[str, Any] | None = None,
     ) -> Path:
-        """Write the counts as they stand to their own file under snapshots/.
+        """Write a JSON snapshot with per-key counts, daily totals and a ranking.
 
-        The snapshot keeps the same shape as stats.json, so anything that
-        already reads that file can read a snapshot too, plus a ranking that
-        makes the archive worth opening on its own. Pass `moment` to stamp the
-        picture of the same run with the time that named this file, and `extra`
-        for anything only the caller knows -- the layout it was drawn in, say.
+        The image and JSON share a timestamp. The caller supplies layout
+        information in extra.
         """
         directory = ensure_snapshot_dir(self.device)
         labels = labels or {}
@@ -508,9 +418,7 @@ class StatsStore:
             "version": 1,
             "kind": "reset_snapshot",
             "device": self.device,
-            # The two ends of the run this file closes: when its first press
-            # landed, and when it was filed. The gallery dates an exhibit by
-            # them; older files without a start fall back to the first day.
+            # Legacy snapshots without a start time use the first recorded day.
             "started_at": self.started_at,
             "archived_at": moment.isoformat(timespec="seconds"),
             "covers": {
@@ -528,11 +436,11 @@ class StatsStore:
             "privacy": "Only per-key counts are stored; typed text is never stored.",
         }
         payload.update(extra or {})
-        # The keyboard keeps the plain name its earlier archives already use.
+        # Preserve the original filename pattern for keyboard snapshots.
         tag = "" if self.device == KEYBOARD_DEVICE else f"-{self.device}"
         stem = f"keypulse{tag}-{moment:%Y-%m-%d_%H%M%S}"
         path = directory / f"{stem}.json"
-        # Two resets inside the same second would otherwise overwrite each other.
+        # Disambiguate resets within the same second.
         attempt = 2
         while path.exists():
             path = directory / f"{stem}-{attempt}.json"
@@ -541,7 +449,9 @@ class StatsStore:
         return path
 
     def reset(self) -> None:
-        """Start counting from zero. Call archive() first if the old counts matter."""
+        """Clear this device and save immediately. Archive separately before
+        resetting.
+        """
         self.counts.clear()
         self.daily.clear()
         self.total = 0
@@ -550,12 +460,10 @@ class StatsStore:
         self.save(force=True)
 
     def save(self, force: bool = False) -> None:
-        """Merge this device's counts into stats.json, leaving the other's alone.
+        """Merge this device's section into the latest stats file and replace it
+        atomically.
 
-        Both stores write the same file, so each one reads what is there and
-        replaces only its own section. The write itself is atomic and the two
-        saves run one after the other on the UI thread, so neither can land on
-        a half-written file or clobber the other's numbers.
+        The UI thread serializes saves for the two devices.
         """
         if not self.dirty and not force:
             return
@@ -583,10 +491,6 @@ class StatsStore:
         self.dirty = False
 
 
-# What KeyPulse is out of the box. The lighting starts off: it is the one
-# thing here that draws while nothing is being pressed, and a first look at
-# the app should be the board and its counts, not the light show -- the switch
-# in the header turns it on and the choice sticks from then on.
 DEFAULT_SETTINGS: dict[str, Any] = {
     "device": KEYBOARD_DEVICE,
     "layout": "full",
@@ -603,15 +507,9 @@ DEFAULT_SETTINGS: dict[str, Any] = {
 
 class SettingsStore:
     def __init__(self, frozen: bool = False) -> None:
-        # A frozen store still answers and still takes changes; it just never
-        # writes them back, so a one-off run -- a screenshot, say -- cannot
-        # leave its zoom or its chosen device behind in the real settings.
+        # Screenshot mode keeps settings changes in memory.
         self.frozen = frozen
-        # Whether this is the first start on this machine. Anything KeyPulse
-        # decides for the user rather than reads back -- counting from the
-        # next login on -- is decided on that start alone, and written down
-        # straight away, so switching it off afterwards is not undone by the
-        # next start.
+        # Apply startup defaults only on the first run.
         try:
             self.first_run = not SETTINGS_PATH.exists()
         except OSError:

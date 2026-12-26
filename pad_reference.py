@@ -1,23 +1,17 @@
-"""Point rings traced straight off the reference picture of the pad.
+"""Controller outlines and measurements in pad units.
 
-Generated data, not a design: the silhouette and the mint parts were
-thresholded out of the picture, boundary-traced, averaged against their own
-reflection so the two halves agree, and divided back into pad units at
-162 reference pixels to the unit. Re-tracing the picture is what
-changes this file; nudging a number in it only pulls the pad away from the
-thing it is supposed to be a copy of.
-
-x runs right and y runs down, both in pad units, with the origin at the top
-left corner of the silhouette.
+The outlines were traced from the source image, mirrored and averaged for
+symmetry. One unit spans 162 source pixels. Coordinates start at the top left,
+with x increasing rightwards and y downwards.
 """
 
 from __future__ import annotations
 
 SCALE = 162.0          # reference pixels per pad unit
-AXIS = 4.2922            # the mirror line every paired part is placed about
+AXIS = 4.2922            # horizontal coordinate of the symmetry axis
 
 
-# the shell, 101 points
+# Shell outline, 101 points.
 BODY = (
     (1.8951, 0.0000), (1.9628, 0.0131), (2.0245, 0.0429), (2.0639, 0.0754),
     (2.1039, 0.1319), (2.1319, 0.2129), (2.2067, 0.5333), (2.2350, 0.5659),
@@ -47,7 +41,7 @@ BODY = (
     (1.7763, 0.0177),
 )
 
-# both trigger paddles and the trim joining them, 110 points
+# Trigger paddles and connecting trim, 110 points.
 SHOULDER = (
     (0.8379, 1.4083), (0.8464, 1.3520), (0.8652, 1.3043), (0.9628, 1.1409),
     (1.0059, 1.0463), (1.0346, 1.0082), (1.0943, 0.9618), (1.1197, 0.9220),
@@ -79,7 +73,7 @@ SHOULDER = (
     (0.9366, 1.2532), (0.8709, 1.3761),
 )
 
-# the left trigger paddle on its own, 21 points
+# Left trigger paddle, 21 points.
 PADDLE = (
     (1.9506, 0.0030), (2.0371, 0.0314), (2.0932, 0.0755), (2.1332, 0.1326),
     (2.1549, 0.1977), (2.3290, 0.9495), (2.3340, 0.9828), (2.3282, 1.0075),
@@ -89,7 +83,7 @@ PADDLE = (
     (1.8672, 0.0010),
 )
 
-# the grip panel moulded into that paddle, 26 points
+# Left grip panel, 26 points.
 PANEL = (
     (1.8605, 0.0571), (1.9831, 0.0665), (2.0670, 0.0867), (2.0873, 0.0983),
     (2.1099, 0.1273), (2.1208, 0.1489), (2.1620, 0.3419), (2.1907, 0.5124),
@@ -100,7 +94,7 @@ PANEL = (
     (1.6547, 0.0858), (1.7260, 0.0658),
 )
 
-# --- what the picture puts on the shell, in the same units -----------------
+# Control positions in pad units.
 
 GUIDE = (4.2922, 1.8683)
 GUIDE_R = 0.2901
@@ -108,15 +102,14 @@ GUIDE_RING_R = 0.3580
 LED = (4.2922, 2.4733)
 LED_R = 0.0278
 
-# view and menu, a matched pair either side of the mirror line
+# View and Menu are symmetric about AXIS.
 SMALL_DX = 0.6389
 SMALL_Y = 2.8961
 SMALL_W = 0.4568
 SMALL_H = 0.3765
 SMALL_R = 0.1481
 
-# the four readout bars: centre, length, depth. Each leans the few degrees
-# the shell edge above it leans.
+# Readout bars follow the slope of the shell.
 LT = (1.8632, 1.4270)
 LT_W = 1.0309
 LT_H = 0.2901
@@ -126,17 +119,14 @@ LB_W = 1.1358
 LB_H = 0.2901
 LB_TILT = -4.2
 
-# the face diamond, wider than it is deep exactly as drawn
+# Face button centres.
 FACE_UP = (6.7027, 2.3560)
 FACE_LEFT = (6.0730, 2.8868)
 FACE_RIGHT = (7.3138, 2.8591)
 FACE_DOWN = (6.7027, 3.3992)
 FACE_D = 0.5556
 
-# each stick is three circles that do not share a centre: the well sunk into
-# the shell, the knurled flange standing in it, and the dished cap on top.
-# The flange and the cap sit low in the well, which is what a stick pointing
-# at the viewer looks like from slightly above.
+# The stick well, flange and cap have different vertical offsets.
 LS_WELL = (1.8570, 2.8776)
 LS_WELL_R = 0.6420
 LS_FLANGE = (1.8601, 2.9486)
@@ -154,7 +144,7 @@ RS_CAP = (5.4681, 4.2942)
 RS_CAP_RX = 0.3148
 RS_CAP_RY = 0.3272
 
-# the D-pad: one moulded cross, measured across and down its own limbs
+# D-pad dimensions along each arm.
 DPAD = (3.1193, 4.1276)
 DPAD_W = 1.3086
 DPAD_H = 1.1852
@@ -162,8 +152,7 @@ DPAD_BAR_X = 0.5000
 DPAD_BAR_Y = 0.4444
 DPAD_R = 0.1173
 
-# the hexagon scored into the shell round the guide button; the top side of
-# it is the lower edge of the shoulder trim, so it is not drawn.
+# The shoulder trim forms the top edge of the guide panel.
 HEX_TOP_LEFT = (3.4156, 0.9949)
 HEX_LEFT = (2.9588, 1.8683)
 HEX_BOTTOM_LEFT = (3.5021, 2.3807)

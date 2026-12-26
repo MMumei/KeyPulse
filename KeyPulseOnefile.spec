@@ -14,11 +14,8 @@ a = Analysis(
     optimize=0,
 )
 
-# PyInstaller sweeps up DLLs it finds on PATH. Qt 6 on Windows uses the system
-# ICU forwarder, so if the build machine has another program's ICU DLLs on PATH
-# (Poppler ships icuuc.dll and icudt78.dll, for instance) they get bundled under
-# the same names and QtCore fails at startup on every other machine. Drop them:
-# nothing here wants an ICU that is not Windows' own.
+# Exclude ICU DLLs picked up from PATH. Bundling another program's copies can
+# prevent QtCore from loading on Windows.
 a.binaries = [
     item for item in a.binaries
     if item[0].lower() not in {'icuuc.dll', 'icudt78.dll'}

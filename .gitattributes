@@ -1,19 +1,17 @@
-# Normalise to LF in the repository; check out native on Windows.
+# Normalize text to LF in Git.
 * text=auto
 
-# PowerShell is happiest with CRLF on disk, and Windows PowerShell 5.1 can
-# choke on a script with a lone LF before a here-string terminator.
+# Use CRLF for Windows PowerShell 5.1.
 *.ps1 text eol=crlf
 
-# The user guide is read in Notepad on Windows as often as on GitHub.
+# Windows text files
 *.txt text eol=crlf
 
-# Anything below is binary; never touch its bytes.
+# Binary assets
 *.png binary
 *.ico binary
 *.zip binary
 *.exe binary
 
-# Keep the wall of vendored-looking data out of language statistics: the pad
-# outlines are generated coordinates, not hand-written code.
+# Exclude traced controller coordinates from language statistics.
 pad_reference.py linguist-generated=true

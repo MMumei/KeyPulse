@@ -1,24 +1,9 @@
 from __future__ import annotations
 
-"""Geometry for the controller view.
+"""Controller layouts in pad units.
 
-Everything here is measured in pad units, the unit ``pad_reference`` traces
-the picture into: 1.0 is 162 pixels of the reference, x runs right and y runs
-down, and the origin sits at the top left corner of the silhouette.
-
-The shell, the shoulder, the trigger paddles and the grip panel on them are
-point rings copied out of ``pad_reference`` untouched. Everything standing on
-the face is built here from the measurements in the same module -- a circle, a
-leaning bar, a cross, a stick of three circles -- because those are the shapes
-the picture actually draws, and describing them by their dimensions is what
-lets a model that is not the reference one move a control without needing the
-picture re-traced for it.
-
-A model is that shell plus the controls standing on it. The four models are
-the four pads in the reference picture -- an Xbox pad, a DualSense, a Switch
-Pro and a plain wired XInput pad -- and they share the shell: what one of them
-changes, in a view drawn straight at the face, is which name is on which
-button and where the hands go, and nothing else this view can show.
+All models share the shell and shoulder outlines in pad_reference. Each model
+supplies the positions, labels and lights for its controls.
 """
 
 import math
@@ -27,23 +12,15 @@ from dataclasses import dataclass, replace
 import pad_reference as REF
 
 
-# The reference is looked at straight on: no part of the pad is drawn with a
-# side wall anywhere in it, so nothing here is extruded and all of the depth
-# is carried by the shading instead.
-STICK_TRAVEL = 0.17      # how far a cap slides at full deflection, in units
+STICK_TRAVEL = 0.17      # maximum stick displacement in pad units
 
 
 @dataclass(frozen=True)
 class PadCallout:
-    """Where a control writes its count, and how the line reaches it.
+    """Position a count label relative to a control.
 
-    The reference picture leaves the four readout bars carrying their own
-    numbers and hangs every other count off its control on a leader, in the
-    nearest piece of bare shell. ``side`` is which way the chip lies, ``gap``
-    how far its near end stands off the control, and ``drop`` how far it is
-    carried across that -- lifted above the line for the top of the face
-    diamond, dropped below it for the bottom. ``elbow`` bends the leader
-    square instead of curving it, which is what View and Menu are given.
+    The gap sets the distance from the control. The drop offsets the label
+    perpendicular to the connector, and elbow selects a right-angle bend.
     """
 
     side: str                                  # right | left | above | below
@@ -54,15 +31,10 @@ class PadCallout:
 
 @dataclass(frozen=True)
 class PadElement:
-    """One control standing on the face plate.
+    """A control's geometry, label and optional counter.
 
-    ``callout`` is where its count is written, for the controls the picture
-    leaves bare -- the four readout bars carry theirs on the bar itself.
-    ``outline`` is the footprint: the ring the control occupies on the shell,
-    used for hit rectangles and for the checks that keep two of them from
-    sharing any ground. ``rings`` carries the extra circles a stick needs --
-    its well, its knurled flange and its cap -- which are not concentric and
-    so cannot be derived from the footprint.
+    The outline defines its footprint. The stick well, flange and cap each
+    have a separate centre.
     """
 
     element_id: str
@@ -74,12 +46,12 @@ class PadElement:
     kind: str                                  # pill | face | small | cross | arm | stick
     outline: tuple[tuple[float, float], ...]
     counted: bool = True
-    shows_count: bool = False                  # the four readout bars, in the bar
+    shows_count: bool = False                  # display the count inside the control
     glyph: str = ""                            # view | menu | up | down | left | right
-    axis: str = ""                             # left | right, for sticks
-    tilt: float = 0.0                          # degrees, for a leaning bar
+    axis: str = ""                             # left or right stick
+    tilt: float = 0.0                          # angle in degrees
     rings: tuple[tuple[float, float, float, float], ...] = ()
-    callout: PadCallout | None = None          # where its count is written
+    callout: PadCallout | None = None          # external counter position
 
     def moved(self, dx: float, dy: float) -> "PadElement":
         return replace(
@@ -93,19 +65,13 @@ class PadElement:
 
 @dataclass(frozen=True)
 class PadLight:
-    """A lamp the real controller actually has.
-
-    Only lighting the shipping product carries is drawn: the ring round the
-    Xbox button, the strips beside a DualSense touch pad, the four player
-    slots on a Switch Pro. A pad with no lamps -- the plain wired one -- stays
-    dark rather than borrowing the keyboard's backlight.
-    """
+    """Outline, colour and glow radius of a controller light."""
 
     light_id: str
     outline: tuple[tuple[float, float], ...]
-    colour: str                # rgb (follows the wave) | a fixed hex tone
-    reach: float = 0.10        # how far the bloom spreads, in pad units
-    lit: bool = True           # a dark slot still shows, it just does not glow
+    colour: str                # "rgb" for the wave or a fixed hex colour
+    reach: float = 0.10        # glow radius in pad units
+    lit: bool = True           # unlit player indicators still occupy a slot
 
     @property
     def animated(self) -> bool:
@@ -129,26 +95,21 @@ class PadLayout:
     hexagon: tuple[tuple[float, float], ...] = ()
     led: tuple[float, float] | None = None            # the pairing pinhole
     lights: tuple[PadLight, ...] = ()
-    # The lead of a wired pad, as the rings it is drawn from. It rises into
-    # the notch between the two shoulder horns, which is empty on every model,
-    # so carrying one costs the pad no height and none of them change size.
+    # Cable outlines for the wired model.
     cable: tuple[tuple[tuple[float, float], ...], ...] = ()
 
     @property
     def keys(self) -> tuple[PadElement, ...]:
-        """Alias so shared canvas code can treat a pad like a board."""
+        """Expose controls through the shared keyboard canvas interface."""
         return self.elements
 
     def labels(self) -> dict[str, str]:
-        """What this model calls each button it counts, for the summary cards."""
+        """Map counted control IDs to this model's display names."""
         return {
             element.element_id: element.label
             for element in self.elements
             if element.counted
         }
-
-
-# --- ring builders ---------------------------------------------------------
 
 
 def _signed_area(points) -> float:
@@ -184,12 +145,7 @@ def _arc(cx: float, cy: float, radius: float, start: float, sweep: float, steps:
 
 
 def _stadium(cx: float, cy: float, width: float, height: float, tilt: float = 0.0):
-    """A bar with fully round ends, leaning by ``tilt`` degrees.
-
-    The four readout bars follow the curve of the shell edge above them, so
-    each one leans a few degrees; drawing them level is the single thing that
-    reads as wrong fastest when the pad is put beside the picture.
-    """
+    """Build a round-ended bar rotated by the specified angle in degrees."""
     radius = height * 0.5
     reach = width * 0.5 - radius
     points = _arc(reach, 0.0, radius, -90.0, 180.0, 12) + _arc(-reach, 0.0, radius, 90.0, 180.0, 12)
@@ -217,12 +173,10 @@ def _rounded(cx: float, cy: float, width: float, height: float, radius: float, s
 
 def _cross_ring(cx: float, cy: float, width: float, height: float,
                 bar_x: float, bar_y: float, radius: float):
-    """The D-pad silhouette: one moulded cross with every corner filleted."""
+    """Build the rounded outline shared by all four D-pad directions."""
     half_w, half_h = width * 0.5, height * 0.5
     bar_hw, bar_hh = bar_x * 0.5, bar_y * 0.5
-    # Outer corners are rounded off; the four inner armpits are filleted the
-    # other way, and far more generously, which is what stops the cross
-    # reading as four tiles glued at the corners.
+    # Use a larger radius for the four concave corners.
     inner = radius * 1.5
     points: list[tuple[float, float]] = []
     points += _arc(cx + bar_hw - radius, cy - half_h + radius, radius, -90.0, 90.0)
@@ -241,7 +195,7 @@ def _cross_ring(cx: float, cy: float, width: float, height: float,
 
 
 def _fillet(before, corner, after, radius: float, steps: int = 6):
-    """Round one corner off with a quadratic bend through it."""
+    """Round a corner with a quadratic Bézier curve."""
     points = []
     ends = []
     for other in (before, after):
@@ -261,14 +215,7 @@ def _fillet(before, corner, after, radius: float, steps: int = 6):
 
 
 def _hexagon():
-    """The panel scored into the shell around the guide button.
-
-    Six corners, each filleted, mirrored about the shell's own centre line.
-    Its top side is the lower edge of the shoulder trim and is drawn by the
-    trim itself, so what comes back is an open polyline that starts at the
-    top left corner and finishes at the top right one -- the five sides that
-    the picture actually scores into the shell, and no more.
-    """
+    """Build the symmetric panel surrounding the centre button."""
     top_left = REF.HEX_TOP_LEFT
     top_right = (2 * REF.AXIS - top_left[0], top_left[1])
     left = REF.HEX_LEFT
@@ -284,13 +231,8 @@ def _hexagon():
 
 def callout_box(element: PadElement, width: float,
                 height: float) -> tuple[float, float, float, float] | None:
-    """Where a control's chip stands, in pad units, at the size it needs.
-
-    The chip is laid out here rather than on the canvas because where it
-    lands is a fact about the pad -- which piece of shell beside a control is
-    bare -- and the canvas only has to draw it. How wide it needs to be is
-    the canvas's business, since that is a question about a font, so it comes
-    in as an argument.
+    """Position a counter in pad units using the text dimensions supplied by the
+    canvas.
     """
     mark = element.callout
     if mark is None:
@@ -310,12 +252,7 @@ def _mirror(point):
     return (2 * REF.AXIS - point[0], point[1])
 
 
-# --- where the counts hang -------------------------------------------------
-
-# The face diamond, in the order the picture numbers it: up, right, down,
-# left. Three of them have bare shell straight out from the diamond and take
-# it; the inboard one has Menu in the way, so its count drops under the row
-# those two buttons make and comes back on a bent line.
+# Face buttons in clockwise order from the top. The left label clears Menu.
 FACE_CALLOUTS = (
     PadCallout("right", 0.32, -0.24),
     PadCallout("right", 0.13),
@@ -323,7 +260,7 @@ FACE_CALLOUTS = (
     PadCallout("left", 0.45, 0.45),
 )
 
-# The D-pad: each limb writes its count straight out of its own end.
+# Position each D-pad count beyond the tip of its arm.
 CROSS_CALLOUTS = {
     "DPAD_UP": PadCallout("above", 0.07),
     "DPAD_DOWN": PadCallout("below", 0.05),
@@ -331,23 +268,16 @@ CROSS_CALLOUTS = {
     "DPAD_RIGHT": PadCallout("right", 0.14),
 }
 
-# View and Menu sit in the middle of the shell with the hexagon above them and
-# a stick either side, so their counts go up into the corner of that gap on a
-# square leader rather than straight out into something.
+# Angled connectors keep the View and Menu labels clear of the sticks.
 SMALL_CALLOUTS = (
     PadCallout("left", 0.40, -0.50, elbow=True),
     PadCallout("right", 0.40, -0.50, elbow=True),
 )
 
-# A Switch Pro stands its Home button in the bare shell every other pad
-# leaves under Menu, which is where the inboard face writes its count -- so on
-# that pad alone the count goes up over the row above instead of down under it.
+# Move the left counter above the row to clear the Switch Home button.
 SWITCH_FACE_CALLOUTS = FACE_CALLOUTS[:3] + (PadCallout("left", 0.45, -0.45),)
 
 STICK_CALLOUTS = (PadCallout("left", 0.16), PadCallout("right", 0.16))
-
-
-# --- element builders ------------------------------------------------------
 
 
 def _face(element_id: str, label: str, centre, glyph: str = "",
@@ -363,7 +293,7 @@ def _face(element_id: str, label: str, centre, glyph: str = "",
 
 
 def _guide() -> PadElement:
-    """The Xbox button: a lit ring with the moulded sphere sunk inside it."""
+    """Build the central Xbox button."""
     cx, cy = REF.GUIDE
     radius = REF.GUIDE_RING_R
     return PadElement(
@@ -393,12 +323,7 @@ def _bar(element_id: str, label: str, centre, width: float, tilt: float) -> PadE
 def _stick(element_id: str, label: str, axis: str, well, well_r,
            flange, flange_rx, flange_ry, cap, cap_rx, cap_ry,
            at=None, callout: PadCallout | None = None) -> PadElement:
-    """One thumbstick: a well, a knurled flange standing in it, and the cap.
-
-    ``at`` moves the whole assembly somewhere else on the shell while keeping
-    the three circles the offsets from each other the picture gives them --
-    which is the only thing that makes a stick read as pointing at the viewer.
-    """
+    """Place a thumbstick's well, flange and cap at the requested position."""
     dx = dy = 0.0
     if at is not None:
         dx, dy = at[0] - well[0], at[1] - well[1]
@@ -433,14 +358,7 @@ def _right_stick(at=None, callout: PadCallout | None = None) -> PadElement:
 
 
 def _cross(at=None) -> list[PadElement]:
-    """The D-pad: one moulded cross with the four directions inside it.
-
-    The picture draws a single cross, not four tiles with daylight between
-    them, so that is what the shell carries. The directions ride along as the
-    limbs of it: they are never drawn on their own, the cross paints each limb
-    in the colour its own count earns, so a heat map survives a shape that has
-    no seams to hang four separate caps on.
-    """
+    """Build one D-pad outline with four independently counted regions."""
     cx, cy = at or REF.DPAD
     ring = _cross_ring(cx, cy, REF.DPAD_W, REF.DPAD_H,
                        REF.DPAD_BAR_X, REF.DPAD_BAR_Y, REF.DPAD_R)
@@ -468,14 +386,7 @@ def _cross(at=None) -> list[PadElement]:
 
 
 def _stud(element_id: str, label: str, centre, diameter: float) -> PadElement:
-    """A small moulded button with no mark cut into it.
-
-    Turbo, mode, share: things the pads in the picture carry that XInput never
-    reports, so they are counted by nothing and read by nothing. They are here
-    because they are what tells one pad from another at a glance -- an Xbox
-    pad has one of them under its View and Menu pair, a plain wired pad has
-    two, and that is the difference the picture actually shows.
-    """
+    """Add a decorative button that XInput does not report."""
     cx, cy = centre
     radius = diameter * 0.5
     return PadElement(
@@ -485,13 +396,7 @@ def _stud(element_id: str, label: str, centre, diameter: float) -> PadElement:
 
 
 def _cable() -> tuple[tuple[tuple[float, float], ...], ...]:
-    """The lead of a wired pad: a stalk and the strain relief it comes out of.
-
-    It rises out of the notch between the two shoulder horns -- the one part
-    of the picture above the shell that no model has anything in -- so it is
-    drawn without the pad growing a millimetre, and the shell is painted over
-    its foot afterwards so the two meet rather than butt together.
-    """
+    """Build the wired controller's cable and strain relief."""
     lead = _rounded(REF.AXIS, 0.35, 0.230, 0.68, 0.1150)
     collar = _rounded(REF.AXIS, 0.77, 0.360, 0.52, 0.1100)
     return (lead, collar)
@@ -503,9 +408,6 @@ def _lamp(light_id: str, cx: float, cy: float, width: float, height: float,
     if radius is None:
         radius = min(width, height) * 0.5
     return PadLight(light_id, _rounded(cx, cy, width, height, radius), colour, reach, lit)
-
-
-# --- assembly --------------------------------------------------------------
 
 
 def _assemble(layout_id: str, name: str, elements: list[PadElement],
@@ -543,8 +445,6 @@ def _assemble(layout_id: str, name: str, elements: list[PadElement],
     )
 
 
-# --- models ----------------------------------------------------------------
-
 SMALL_LEFT = (REF.AXIS - REF.SMALL_DX, REF.SMALL_Y)
 SMALL_RIGHT = (REF.AXIS + REF.SMALL_DX, REF.SMALL_Y)
 LT_AT = REF.LT
@@ -554,12 +454,7 @@ RB_AT = _mirror(REF.LB)
 
 
 def _shoulders(labels: tuple[str, str, str, str]) -> list[PadElement]:
-    """The four readout bars, in the corners the picture puts them.
-
-    These are the only controls that carry their count inside themselves:
-    the picture prints the trigger and bumper counts on the bars, and every
-    other button on the pad is given its number on a leader instead.
-    """
+    """Build the trigger and bumper bars with inline counts."""
     left_trigger, right_trigger, left_bumper, right_bumper = labels
     return [
         _bar("LT", left_trigger, LT_AT, REF.LT_W, REF.LT_TILT),
@@ -581,40 +476,26 @@ def _face_diamond(labels: tuple[str, str, str, str],
 
 
 def _guide_lamp() -> PadLight:
-    """The ring round the guide button: the one lamp an Xbox pad shows."""
+    """Return the backlight ring around the Xbox button."""
     cx, cy = REF.GUIDE
     return _lamp("guide", cx, cy, REF.GUIDE_RING_R * 2, REF.GUIDE_RING_R * 2,
                  "#D9EEFB", reach=0.10)
 
 
-MINOR_D = 0.40           # a round button that is not one of the four faces
+MINOR_D = 0.40           # secondary round button
 
-# The four pads in the reference picture, in the order it numbers them. What
-# separates them, looked at straight on, is where the hands go and what the
-# buttons are called -- so that is all each one sets.
-
-# A DualSense carries its two sticks side by side at the bottom and puts the
-# D-pad up where an Xbox pad keeps its left stick. Create and Options ride
-# high and outboard, clear of the touch pad between them, and the PS button
-# drops to the floor between the two sticks.
+# DualSense Create, Options and PS button positions.
 PS_SMALL_DX = 1.72
 PS_SMALL_Y = 2.25
 PS_GUIDE = (REF.AXIS, 4.05)
 
-# The row under View and Menu, measured off the picture against the distance
-# from the guide button to the Y key: an Xbox pad puts its share button on the
-# centre line here, a wired pad a turbo and a mode button either side of it,
-# and a Switch Pro its capture and home pair at the same spread.
+# The lower centre row holds Share, Turbo and Mode, or Capture and Home.
 MIDDLE_ROW_Y = REF.SMALL_Y + 0.60
 STUD_DX = 0.33
 
 
 def _xbox() -> PadLayout:
-    """No. 1 -- the reference picture itself: every shape where it was traced.
-
-    Its own mark in the middle is the share button sitting on the centre line
-    below View and Menu, which is the one the wired pad has nothing in.
-    """
+    """Xbox layout with offset sticks and a backlit Guide button."""
     elements = _shoulders(("LT", "RT", "LB", "RB"))
     elements += [
         _guide(),
@@ -626,13 +507,12 @@ def _xbox() -> PadLayout:
     ]
     elements += _face_diamond(("Y", "B", "A", "X"))
     elements += _cross()
-    # The pinhole under the guide button is a feature of this shell alone,
-    # so only the pad it belongs to carries it.
+    # Only the Xbox model has the pairing indicator.
     return _assemble("xbox", "Xbox", elements, [_guide_lamp()], led=REF.LED)
 
 
 def _playstation() -> PadLayout:
-    """No. 2 -- DualSense hands: D-pad up on the left, sticks side by side."""
+    """DualSense layout with aligned sticks and an upper-left D-pad."""
     elements = _shoulders(("L2", "R2", "L1", "R1"))
     elements += [
         _face("GUIDE", "PS", PS_GUIDE, glyph="PS", diameter=MINOR_D),
@@ -645,8 +525,7 @@ def _playstation() -> PadLayout:
     ]
     elements += _face_diamond(("△", "○", "✕", "□"))
     elements += _cross(at=REF.LS_WELL)
-    # The light bar: a strip either side of where the touch pad would be, and
-    # the one lamp on any of these pads a game can change the colour of.
+    # Place a light strip on each side of the touchpad.
     cx, cy = REF.GUIDE
     lights = [
         _lamp("bar_left", cx - 0.98, cy + 0.02, 0.09, 0.36, "rgb", 0.045, reach=0.11),
@@ -656,14 +535,13 @@ def _playstation() -> PadLayout:
 
 
 def _switch_pro() -> PadLayout:
-    """No. 3 -- Switch hands: minus and plus up, capture and home below."""
+    """Switch Pro layout with Capture and Home below the minus and plus buttons."""
     cx = REF.AXIS
     below = REF.SMALL_Y + 0.62
     elements = _shoulders(("ZL", "ZR", "L", "R"))
     elements += [
         _face("GUIDE", "Home", (cx + 0.30, below), glyph="⌂", diameter=MINOR_D),
-        # XInput has no bit for a capture button, so nothing ever reports one
-        # and there is no count here to write down.
+        # XInput has no Capture bit.
         _face("CAPTURE", "Capture", (cx - 0.30, below), glyph="◉",
               diameter=MINOR_D, counted=False),
         _small("BACK", "Minus", "minus", SMALL_LEFT, SMALL_CALLOUTS[0]),
@@ -673,7 +551,7 @@ def _switch_pro() -> PadLayout:
     ]
     elements += _face_diamond(("X", "A", "B", "Y"), SWITCH_FACE_CALLOUTS)
     elements += _cross()
-    # Four player slots, and with one controller paired only the first is on.
+    # Show the first of four player indicators as active.
     lights = [
         _lamp(f"player{index + 1}", cx - 0.33 + index * 0.22, REF.GUIDE[1] - 0.62,
               0.13, 0.08, "#FDFEFF", 0.035, reach=0.06, lit=index == 0)
@@ -683,16 +561,7 @@ def _switch_pro() -> PadLayout:
 
 
 def _wired() -> PadLayout:
-    """No. 4 -- the plain wired pad: an XInput controller, Xbox naming.
-
-    Its sticks, its D-pad and its four faces are where an Xbox pad keeps them,
-    and that is not an oversight: a pad Windows sees as XInput is an Xbox pad
-    as far as anything on this screen goes, which is the whole point of the
-    thing. What the picture does show it having instead is a lead out of the
-    top, a turbo and a mode button under Back and Start rather than a single
-    share button, and neither the lit ring nor the pairing pinhole a
-    first-party pad carries -- so those are what it gets.
-    """
+    """Wired XInput layout with Back, Start, Turbo and Mode buttons but no lights."""
     elements = _shoulders(("LT", "RT", "LB", "RB"))
     elements += [
         _guide(),
@@ -716,8 +585,7 @@ MODELS: dict[str, PadLayout] = {
 MODEL_ORDER = ("xbox", "ps", "switch", "wired")
 DEFAULT_MODEL = "xbox"
 
-# Every button id any model can report, with the Xbox naming as the fallback
-# label for summaries taken while another model is on screen.
+# Use Xbox names as fallback labels for controls shared across models.
 BUTTON_LABELS: dict[str, str] = {
     element.element_id: element.label
     for model_id in reversed(MODEL_ORDER)
