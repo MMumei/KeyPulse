@@ -1,19 +1,18 @@
 name: Bug report
-description: Something in KeyPulse does not work the way it should
+description: Report a problem with KeyPulse
 labels: ["bug"]
 body:
   - type: markdown
     attributes:
       value: |
-        Before filing: if this is about your counts or a snapshot, feel free to
-        paste the relevant JSON — it holds nothing but per-key counts — but it
-        is your data, so read it first and decide for yourself.
+        Check screenshots and JSON for personal data before posting. For
+        counting issues, a short example with sample counts is usually enough.
 
   - type: textarea
     id: what
     attributes:
       label: What happened
-      description: What you did, what you expected, and what you got instead.
+      description: Include the steps to reproduce, the expected result and the actual result.
     validations:
       required: true
 
@@ -47,4 +46,4 @@ body:
     id: extra
     attributes:
       label: Anything else
-      description: Screenshots, the snapshot JSON, whatever helps.
+      description: Attach a screenshot or a small JSON example if it helps explain the problem.
