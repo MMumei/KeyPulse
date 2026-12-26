@@ -1,8 +1,6 @@
 name: Release
 
-# Building the exe is what makes a release: the tag is pushed, this builds it
-# on a clean Windows runner, and the zip is attached to the release. That is
-# also the answer to "where did this binary come from" -- the run is public.
+# Publish the Windows build for version tags.
 on:
   push:
     tags: ["v*"]
@@ -27,8 +25,7 @@ jobs:
       - name: Install dependencies
         run: pip install -r requirements.txt
 
-      # build.ps1 runs the whole test suite before it packages anything, so a
-      # failing test stops the release rather than shipping past it.
+      # build.ps1 runs the tests before packaging.
       - name: Build
         run: powershell -ExecutionPolicy Bypass -File .\build.ps1 -NoPause
 

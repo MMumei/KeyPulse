@@ -26,9 +26,7 @@ jobs:
       - name: Install dependencies
         run: pip install -r requirements.txt
 
-      # Each suite sets QT_QPA_PLATFORM=offscreen for itself, so no display
-      # is needed. They are listed rather than discovered so a suite that
-      # stops being collected fails the build instead of quietly vanishing.
+      # Run each suite explicitly so a missing test file fails CI.
       - name: Run tests
         env:
           PYTHONPATH: ${{ github.workspace }}
