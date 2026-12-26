@@ -25,7 +25,7 @@ QApplication.instance() or QApplication([])
 
 
 class SpeakingChinese:
-    """Run a block with the window speaking Chinese, whatever it spoke before."""
+    """Temporarily switch the interface language and restore it on exit."""
 
     def __init__(self, code: str = CHINESE) -> None:
         self.code = code
@@ -55,11 +55,8 @@ class TemporaryDataDir:
 
 class TableTests(unittest.TestCase):
     def test_every_string_the_window_says_has_a_second_language(self) -> None:
-        """A label with no entry falls back to English and shows up mid-Chinese.
-
-        The fallback is deliberate -- a missing entry must never blank a
-        button -- which is exactly why nothing catches one on its own. This
-        reads the strings back out of the source and asks the table for each.
+        """Check literal UI strings for missing translations before fallback hides
+        them.
         """
         here = Path(__file__).resolve().parent.parent
         quoted = r'"((?:[^"\\]|\\.)*)"'
@@ -81,20 +78,14 @@ class TableTests(unittest.TestCase):
         self.assertEqual(missing, [])
 
     def test_the_pads_keep_the_names_on_their_boxes(self) -> None:
-        """A model is called what its box calls it, in either language.
-
-        The four boards are sizes and are read as sizes, so they are named in
-        the language the window is speaking. A pad is a product: Wired had a
-        Chinese reading here once and it turned the name of a model into the
-        name of a category, which is not what the other three are.
-        """
+        """Keep controller model names unchanged in Chinese."""
         with SpeakingChinese():
             for model_id in MODEL_ORDER:
                 name = MODELS[model_id].name
                 self.assertEqual(tr(name), name)
 
     def test_the_chinese_never_leaves_a_placeholder_behind(self) -> None:
-        """A translation that drops a {name} formats into a hole or an error."""
+        """Preserve all format placeholders across languages."""
         holes = re.compile(r"\{(\w+)\}")
         for source, chinese in CHINESE_TEXT.items():
             self.assertEqual(
@@ -110,15 +101,14 @@ class NumberTests(unittest.TestCase):
         self.assertEqual(compact_number(11_329), "11.3K")
         self.assertEqual(compact_number(2_400_000), "2.4M")
         with SpeakingChinese():
-            # Chinese groups digits in fours, so it stays written out until
-            # 10,000 -- which is where 万 begins -- and shortens from there.
+            # Chinese abbreviations start at ten thousand.
             self.assertEqual(compact_number(9_999), "9,999")
             self.assertEqual(compact_number(11_329), "1.1万")
             self.assertEqual(compact_number(107_148), "10.7万")
             self.assertEqual(compact_number(240_000_000), "2.4亿")
 
     def test_both_devices_write_a_count_out_to_the_same_point(self) -> None:
-        """The keyboard and the pad print the same total the same way."""
+        """Use the same abbreviation threshold on both devices."""
         self.assertEqual(written(9_999), "9,999")
         self.assertEqual(written(50_000), compact_number(50_000))
 
@@ -166,7 +156,7 @@ class WindowTests(unittest.TestCase):
 
 class HeaderTests(unittest.TestCase):
     def test_the_light_goes_out_on_the_wall(self) -> None:
-        """The gallery watches nothing, so it has no status to report."""
+        """Hide the live status indicator in the gallery."""
         with TemporaryDataDir():
             window = MainWindow(
                 StatsStore(device=KEYBOARD_DEVICE),
@@ -184,7 +174,7 @@ class HeaderTests(unittest.TestCase):
 
 
 class HookReportTests(unittest.TestCase):
-    """The header must not invent a failure, nor keep one that went away."""
+    """Check that the header reflects the latest input status."""
 
     def _window(self) -> MainWindow:
         return MainWindow(
@@ -196,7 +186,7 @@ class HookReportTests(unittest.TestCase):
     def test_a_hook_that_comes_up_late_still_says_it_came_up(self) -> None:
         with TemporaryDataDir():
             window = self._window()
-            # Whenever it arrives, an empty message means the hook is up.
+            # An empty message indicates successful hook installation.
             window.on_hook_ready("")
             self.assertEqual(window.status_text.text(), tr("●  LIVE"))
             window.quitting = True

@@ -90,7 +90,6 @@ class LightSwitchTests(unittest.TestCase):
 
         canvas.set_lighting(False)
         self.app.processEvents()
-        # Nothing is shimmering any more, so nothing asks for a frame...
         self.assertFalse(canvas._light_timer.isActive())
         dark = self._digest(canvas)
         self.assertNotEqual(lit, dark)
@@ -116,14 +115,13 @@ class LightSwitchTests(unittest.TestCase):
         stats.record("A")
         canvas.pulse("A")
         self.app.processEvents()
-        # The cap still answers -- the press feedback is the app's, not the
-        # board's -- but no light timer was started behind it.
+        # Press feedback still works when lighting is disabled.
         self.assertNotEqual(self._digest(canvas), before)
         self.assertFalse(canvas._light_timer.isActive())
         canvas.close()
 
     def test_the_underglow_holds_one_colour_while_the_wave_moves(self) -> None:
-        """Two layers, two jobs: the wave travels, the halo underneath does not."""
+        """The chassis glow stays constant during the RGB animation."""
         canvas = KeyboardCanvas(StatsStore())
         canvas.set_layout("tkl")
         canvas.set_zoom(80)
@@ -143,12 +141,9 @@ class LightSwitchTests(unittest.TestCase):
         blank = QImage(200, 60, QImage.Format.Format_RGB32)
         blank.fill(QColor("#ffffff"))
         blank_hash = hashlib.sha256(bytes(blank.constBits())).digest()
-        # Something is painted there...
         self.assertNotEqual(strip(0.0), blank_hash)
-        # ...and it is the same something wherever the wave has got to.
         self.assertEqual(strip(0.0), strip(0.37))
         self.assertEqual(strip(0.0), strip(0.74))
-        # The colour it holds is the console's own mint, not a hue off the wheel.
         self.assertEqual(HALO_LIGHT.name(), "#33c6ac")
         canvas.close()
 
@@ -198,9 +193,7 @@ class SnapshotImageTests(unittest.TestCase):
                 image = render_snapshot_image(stats, layout_id, self.MOMENT)
                 self.assertGreater(image.width(), 800)
                 self.assertGreater(image.height(), 400)
-                # The page colour frames the composition...
                 self.assertEqual(image.pixelColor(2, 2).name(), "#f3f6f4")
-                # ...and something was actually drawn inside it.
                 blank = image.copy()
                 blank.fill(image.pixelColor(2, 2))
                 self.assertNotEqual(self._digest(image), self._digest(blank))
@@ -215,7 +208,6 @@ class SnapshotImageTests(unittest.TestCase):
         self.assertNotEqual(self._digest(idle), self._digest(used))
 
     def test_snapshot_size_ignores_the_window(self) -> None:
-        # A run filed from a small window must archive as legibly as any other.
         stats = StatsStore()
         stats.record("A")
         first = render_snapshot_image(stats, "tkl", self.MOMENT)
@@ -233,11 +225,7 @@ class BacklightTests(unittest.TestCase):
         cls.app = QApplication.instance() or QApplication([])
 
     def test_the_lit_gaps_never_touch_a_keycap(self) -> None:
-        """The whole reason a wave is affordable: it repaints no caps.
-
-        If the lattice ever overlapped a cap, a lighting frame would paint
-        over one without redrawing it, and the board would erode.
-        """
+        """Ensure the lighting region excludes keycaps."""
         canvas = KeyboardCanvas(StatsStore())
         for layout_id in ("tkl", "full", "60"):
             canvas.set_layout(layout_id)
@@ -247,8 +235,8 @@ class BacklightTests(unittest.TestCase):
                 self.assertFalse(lattice.isEmpty())
                 for key in canvas.layout_spec.keys:
                     silhouette = canvas._key_rect_by_id[key.key_id]
-                    # The padded rect may clip the lattice; the drawn cap
-                    # inside it must not.
+                    # Padding can intersect the lighting mask, but the cap itself
+                    # must stay clear.
                     self.assertFalse(lattice.contains(silhouette.center()))
         canvas.close()
 
@@ -267,7 +255,7 @@ class BacklightTests(unittest.TestCase):
 
         canvas._advance_lighting()
         self.assertIsNone(canvas.caps_to_redraw(Event(canvas._light_region)))
-        # ...and reading it resets it, so the next frame is a normal one.
+        # Reading the damage state consumes it.
         self.assertIsNotNone(canvas.caps_to_redraw(Event(canvas._light_region)))
 
         canvas._advance_lighting()
@@ -278,14 +266,7 @@ class BacklightTests(unittest.TestCase):
         canvas.close()
 
     def test_an_expose_during_a_tick_still_puts_the_caps_back(self) -> None:
-        """A lighting frame may only skip the caps where the light reaches.
-
-        Swapping the layout or the zoom resizes the canvas and moves it inside
-        the scroll area, and Qt merges its own full-widget damage into
-        whatever frame comes next. If that frame were taken for a lighting
-        tick it would wipe every cap and put nothing back, and no later tick
-        would repair it -- the ticks that follow keep clear of the caps.
-        """
+        """Repaint exposed keycaps when Qt combines a resize with a lighting tick."""
         canvas = KeyboardCanvas(StatsStore())
         canvas.set_layout("tkl")
         canvas.show()
@@ -318,8 +299,7 @@ class BacklightTests(unittest.TestCase):
                 canvas.set_layout(layout_id)
                 self.app.processEvents()
                 whole = canvas.grab().toImage()
-                # A tick left outstanding by the swap, then the full-widget
-                # repaint the resize asks for.
+                # Simulate a pending tick followed by a full resize repaint.
                 canvas._light_tick = True
                 canvas._caps_pending = False
                 canvas._cap_damage = QRegion()
@@ -353,14 +333,7 @@ class BacklightTests(unittest.TestCase):
 
 
 class ZoomCostTests(unittest.TestCase):
-    """A wheel turn walks the zoom through a dozen projections and shows one.
-
-    Both devices used to do their most expensive piece of work inside every
-    one of those rebuilds -- stroking the backlight for the board, repainting
-    the shell for the pad -- and then throw eleven of the twelve away before
-    anything drew them. That is what a wheel turn felt like. Both now wait
-    for a frame that actually wants them.
-    """
+    """Check that intermediate zoom levels skip expensive rasterization."""
 
     @classmethod
     def setUpClass(cls) -> None:
@@ -379,7 +352,6 @@ class ZoomCostTests(unittest.TestCase):
         self.assertIsNone(board._rim_map)
         board.grab()
         self.assertIsNotNone(board._rim_map)
-        # ...and the next notch drops it again rather than redrawing it.
         board.set_zoom(104)
         self.assertIsNone(board._rim_map)
 
@@ -397,7 +369,7 @@ class ZoomCostTests(unittest.TestCase):
         board = self._board()
         board.suspend()
         board.grab()
-        # Nothing was stroked, and the board knows it owes a frame.
+        # Defer the light mask until the gesture ends.
         self.assertIsNone(board._rim_map)
         self.assertTrue(board._rim_owed)
         board.resume()
@@ -412,7 +384,7 @@ class ZoomCostTests(unittest.TestCase):
         self.assertIsNone(board._rim_map)
 
     def test_the_picture_is_the_same_whenever_the_work_is_done(self) -> None:
-        """Deferring it is a saving, not a change: the frames must match."""
+        """Compare eager and deferred rendering pixel for pixel."""
         for layout_id in LAYOUT_ORDER:
             for lighting in (True, False):
                 shots = []
@@ -452,16 +424,13 @@ class PadLightingTests(unittest.TestCase):
 
     def test_only_pads_whose_originals_are_lit_carry_lamps(self) -> None:
         lit = {model_id: MODELS[model_id].lights for model_id in MODEL_ORDER}
-        # An Xbox button is backlit, a DualSense has its light bar, a Switch
-        # Pro has its player slots. A plain wired pad has nothing.
         self.assertEqual(len(lit["xbox"]), 1)
         self.assertEqual(len(lit["ps"]), 2)
         self.assertEqual(len(lit["switch"]), 4)
         self.assertEqual(lit["wired"], ())
-        # Only the light bar changes colour; the rest are fixed white.
+        # Only the DualSense light bar cycles through colours.
         self.assertTrue(all(lamp.animated for lamp in lit["ps"]))
         self.assertFalse(any(lamp.animated for lamp in lit["xbox"] + lit["switch"]))
-        # One controller paired lights one player slot.
         self.assertEqual(sum(lamp.lit for lamp in lit["switch"]), 1)
 
     def test_an_unlit_pad_never_asks_for_a_lighting_frame(self) -> None:
@@ -508,7 +477,7 @@ class GamepadCanvasTests(unittest.TestCase):
         canvas.set_zoom(90)
         canvas.show()
         self.app.processEvents()
-        # Hold the halo still, or the shimmer would move the pixels by itself.
+        # Freeze the animation to isolate changes from the press.
         canvas.suspend()
         centred = canvas.grab().toImage()
         canvas.set_axes(1.0, -1.0, 0.0, 0.0)
@@ -537,7 +506,7 @@ class GamepadCanvasTests(unittest.TestCase):
 
 
 def fresh_settings() -> SettingsStore:
-    """Defaults that never reach the disk, whatever the real settings say."""
+    """Return default settings with disk writes disabled."""
     settings = SettingsStore(frozen=True)
     settings.values = DEFAULT_SETTINGS.copy()
     return settings
@@ -549,12 +518,7 @@ class ToggleSwitchTests(unittest.TestCase):
         cls.app = QApplication.instance() or QApplication([])
 
     def test_the_whole_switch_takes_a_click(self) -> None:
-        """It looks like a 46px pill, so all 46px of it have to answer.
-
-        A plain QCheckBox only accepts clicks inside the indicator its style
-        would have drawn, which left the knob -- the obvious place to aim --
-        among the two thirds that did nothing.
-        """
+        """Check hit testing across the full 46-pixel switch."""
         switch = ToggleSwitch()
         switch.show()
         self.app.processEvents()
@@ -567,7 +531,6 @@ class ToggleSwitchTests(unittest.TestCase):
                     dead.append((x, y))
         self.assertEqual(dead, [])
 
-        # ...and a click on the knob of a switch that is on turns it off again.
         switch.setChecked(True)
         QTest.mouseClick(
             switch, Qt.MouseButton.LeftButton, pos=QPoint(switch.width() - 8, 13)
@@ -584,14 +547,12 @@ class ToggleSwitchTests(unittest.TestCase):
         self.app.processEvents()
         light = window.light_toggle
         far = QPoint(light.width() - 6, light.height() // 2)
-        # The lighting is off out of the box, so the far edge is what has to
-        # turn it on -- the switch is 46px wide and all 46 of them count.
+        # Test the far edge of the initially unlit switch.
         self.assertFalse(light.isChecked())
         QTest.mouseClick(light, Qt.MouseButton.LeftButton, pos=far)
         self.assertTrue(light.isChecked())
         self.assertTrue(window.canvas.lighting)
-        # The startup switch is the same widget; only its far edge is checked
-        # here, since flipping it for real would write to the registry.
+        # Test hit detection without writing to the startup registry.
         self.assertTrue(window.startup_toggle.hitButton(far))
         window.quitting = True
         window.close()
@@ -612,7 +573,6 @@ class DeviceSwitchTests(unittest.TestCase):
             window.on_key_press("A")
             window.on_pad_press("FACE_DOWN")
             window.on_pad_press("FACE_DOWN")
-            # Each device counts on its own, whichever one is on screen.
             self.assertEqual(keyboard.count("A"), 1)
             self.assertEqual(gamepad.count("FACE_DOWN"), 2)
             self.assertEqual(window.total_card.value.text(), "1")
@@ -624,14 +584,12 @@ class DeviceSwitchTests(unittest.TestCase):
             self.assertEqual(window.favorite_card.caption.text(), "TOP BUTTON")
             self.assertEqual(window.control_label.text(), "MODEL")
             self.assertEqual(settings.get("device"), GAMEPAD_DEVICE)
-            # The size list follows the device, not the other way round.
             models = [window.layout_combo.itemData(i) for i in range(window.layout_combo.count())]
             self.assertEqual(models, list(MODEL_ORDER))
 
             window.layout_combo.setCurrentIndex(models.index("switch"))
             self.assertEqual(window.pad_canvas.layout_spec.layout_id, "switch")
             self.assertEqual(settings.get("gamepad_model"), "switch")
-            # ...and the keyboard is exactly where it was left.
             window._device_chosen(KEYBOARD_DEVICE)
             self.assertEqual(window.control_label.text(), "LAYOUT")
             self.assertEqual(window.total_card.value.text(), "1")
@@ -643,13 +601,11 @@ class DeviceSwitchTests(unittest.TestCase):
         window = MainWindow(
             StatsStore(device=KEYBOARD_DEVICE), StatsStore(device=GAMEPAD_DEVICE), settings
         )
-        # Both devices start unlit, which is what a first start looks like.
         self.assertFalse(window.light_toggle.isChecked())
 
         window.light_toggle.setChecked(True)
         self.assertTrue(window.canvas.lighting)
         self.assertTrue(settings.get("lighting"))
-        # The pad kept its own, and the switch follows the device across.
         self.assertFalse(window.pad_canvas.lighting)
         window._device_chosen(GAMEPAD_DEVICE)
         self.assertFalse(window.light_toggle.isChecked())
@@ -675,9 +631,8 @@ class DeviceSwitchTests(unittest.TestCase):
             self.assertEqual(window.status_text.text(), "●  LIVE")
             window._device_chosen(GAMEPAD_DEVICE)
             self.assertIn("NO GAMEPAD", window.status_text.text())
-            # A pad that is plugged in is read exactly as the keyboard is, so
-            # the header says the same word for both; which slot it landed in
-            # is a detail for the tooltip.
+            # Both devices use the live label. The tooltip identifies the controller
+            # slot.
             window.on_pad_connection(0)
             self.assertEqual(window.status_text.text(), "●  LIVE")
             self.assertIn("1", window.status_text.toolTip())

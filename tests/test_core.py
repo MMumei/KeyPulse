@@ -18,7 +18,7 @@ from PySide6.QtGui import QPainterPath
 
 
 def _rect(box) -> QPainterPath:
-    """A chip as a path, so it can be asked what it lands on."""
+    """Build a rounded counter outline for collision checks."""
     x, y, width, height = box
     path = QPainterPath()
     path.addRoundedRect(QRectF(x, y, width, height), height * 0.5, height * 0.5)
@@ -26,7 +26,7 @@ def _rect(box) -> QPainterPath:
 
 
 def _path(ring) -> QPainterPath:
-    """A traced footprint as a path, so two of them can be asked to intersect."""
+    """Convert an outline to a closed path."""
     path = QPainterPath()
     path.moveTo(QPointF(*ring[0]))
     for point in ring[1:]:
@@ -37,18 +37,11 @@ def _path(ring) -> QPainterPath:
 
 class LayoutTests(unittest.TestCase):
     def test_the_boards_are_the_four_in_the_reference_picture(self) -> None:
-        """Four shapes, largest first, at the sizes they are named by.
-
-        The picture calls them full size, TKL / 87 keys, 60% and 75%; the list
-        offers them in size order instead, since that is what the reader is
-        picking from. A board that has drifted off its key count is no longer
-        the one it is named after, which is the other failure this catches.
-        """
+        """Check layout order and key counts."""
         self.assertEqual(LAYOUT_ORDER, ("full", "tkl", "75", "60"))
         self.assertEqual(set(LAYOUTS), set(LAYOUT_ORDER))
         counts = {layout_id: len(LAYOUTS[layout_id].keys) for layout_id in LAYOUT_ORDER}
         self.assertEqual(counts, {"full": 104, "tkl": 87, "60": 61, "75": 83})
-        # ...and the list runs down those counts rather than around them.
         self.assertEqual(
             [counts[layout_id] for layout_id in LAYOUT_ORDER],
             sorted(counts.values(), reverse=True),
@@ -62,30 +55,20 @@ class LayoutTests(unittest.TestCase):
         self.assertLessEqual({"GRAVE", "BACKSPACE", "ENTER", "SPACE", "RCTRL"}, keys)
 
     def test_the_75_percent_board_folds_its_arrows_into_the_last_two_rows(self) -> None:
-        """The picture's 75%: one navigation key per row down the right edge.
-
-        Its right-hand column runs from the number row to the Shift row, the
-        up arrow sits at the end of the Shift row with that column still to
-        its right, and left, down and right close the bottom row -- so the
-        board keeps a straight right edge all the way down instead of the
-        stepped one a board with a nav block has.
-        """
+        """Check the navigation column and arrow positions on the 75% layout."""
         keys = {key.key_id: key for key in LAYOUTS["75"].keys}
         column = keys["HOME"].x
         for key_id, row in (("HOME", 1), ("PAGEUP", 2), ("PAGEDOWN", 3), ("END", 4)):
             with self.subTest(key=key_id):
                 self.assertAlmostEqual(keys[key_id].x, column, places=6)
                 self.assertAlmostEqual(keys[key_id].y, 1.14 * row, places=6)
-        # The up arrow shares the Shift row, one slot left of the column...
         self.assertAlmostEqual(keys["UP"].y, keys["END"].y, places=6)
         self.assertLess(keys["UP"].x, column)
-        # ...and the other three finish the row below, right out to the edge.
         self.assertAlmostEqual(keys["RIGHT"].x, column, places=6)
         self.assertAlmostEqual(keys["DOWN"].x, keys["UP"].x, places=6)
         self.assertLess(keys["LEFT"].x, keys["DOWN"].x)
         for key_id in ("LEFT", "DOWN", "RIGHT"):
             self.assertAlmostEqual(keys[key_id].y, 1.14 * 5, places=6)
-        # A 75% has a function row and no numpad, and no Menu key to spare.
         self.assertIn("F12", keys)
         self.assertNotIn("NUM0", keys)
         self.assertNotIn("MENU", keys)
@@ -113,23 +96,14 @@ DPAD_ARMS = {"DPAD_UP", "DPAD_DOWN", "DPAD_LEFT", "DPAD_RIGHT"}
 
 class PadModelTests(unittest.TestCase):
     def test_the_pads_are_the_four_in_the_reference_picture(self) -> None:
-        """Xbox, DualSense, Switch Pro, and a plain wired pad -- in that order."""
+        """Check the controller selector order."""
         self.assertEqual(MODEL_ORDER, ("xbox", "ps", "switch", "wired"))
         self.assertEqual(set(MODELS), set(MODEL_ORDER))
         names = [MODELS[model_id].name for model_id in MODEL_ORDER]
         self.assertEqual(names, ["Xbox", "PlayStation", "Switch Pro", "Wired"])
 
     def test_the_wired_pad_is_not_the_xbox_pad_drawn_twice(self) -> None:
-        """The two share an arrangement on purpose, and still read apart.
-
-        A pad Windows sees as XInput is an Xbox pad as far as this screen
-        goes -- same sticks, same D-pad, same four faces -- so the picture's
-        fourth pad keeps all of that. What it does not keep is the marks the
-        first-party pad carries, and it brings marks of its own instead: a
-        lead out of the top and the turbo and mode pair, against the share
-        button, the lit ring and the pairing pinhole. Drop those and the
-        gallery is offering the same drawing under two names.
-        """
+        """Verify the wired layout's cable, extra buttons and lighting."""
         xbox, wired = MODELS["xbox"], MODELS["wired"]
         ids = {model: {e.element_id for e in model.elements} for model in (xbox, wired)}
         self.assertEqual(ids[xbox] - ids[wired], {"SHARE"})
@@ -139,25 +113,17 @@ class PadModelTests(unittest.TestCase):
         self.assertIsNone(wired.led)
         self.assertIsNotNone(xbox.led)
         self.assertEqual(wired.lights, ())
-        # None of the three is anything XInput reports, so none is counted.
+        # Decorative buttons have no XInput events.
         for model in (xbox, wired):
             for element in model.elements:
                 if element.element_id in ("SHARE", "TURBO", "MODE"):
                     self.assertFalse(element.counted, element.element_id)
-        # The lead rises into the notch between the shoulders, which is empty
-        # on every model -- so carrying one costs no height and switching
-        # models never resizes the picture under the pointer.
+        # The cable fits in the shoulder gap without changing the frame height.
         sizes = {(MODELS[m].width, MODELS[m].height) for m in MODEL_ORDER}
         self.assertEqual(len(sizes), 1)
 
     def test_each_pad_puts_the_hands_where_its_own_picture_does(self) -> None:
-        """The one thing a model changes: which control stands where.
-
-        A DualSense is the odd one out -- its two sticks are level with each
-        other at the bottom and the D-pad takes the corner an Xbox pad keeps
-        its left stick in. The other three share the Xbox arrangement, stick
-        high on the left and D-pad below it.
-        """
+        """Check the stick and D-pad arrangement for each model."""
         def where(model_id: str, element_id: str) -> tuple[float, float]:
             element = next(
                 e for e in MODELS[model_id].elements if e.element_id == element_id
@@ -168,19 +134,17 @@ class PadModelTests(unittest.TestCase):
             with self.subTest(model=model_id):
                 stick_x, stick_y = where(model_id, "LS")
                 pad_x, pad_y = where(model_id, "DPAD")
-                self.assertLess(stick_y, pad_y)          # stick above the pad
+                self.assertLess(stick_y, pad_y)          # stick above D-pad
                 self.assertLess(stick_x, REF.AXIS)       # both on the left
                 self.assertLess(pad_x, REF.AXIS)
 
         left_x, left_y = where("ps", "LS")
         right_x, right_y = where("ps", "RS")
         pad_x, pad_y = where("ps", "DPAD")
-        # Sides by side, mirrored about the pad's own centre line...
+        # DualSense sticks share a row below the D-pad.
         self.assertAlmostEqual(left_y, right_y, places=4)
         self.assertAlmostEqual(left_x + right_x, REF.AXIS * 2, places=4)
-        # ...with the D-pad up where the other pads keep the left stick...
         self.assertLess(pad_y, left_y)
-        # ...and the PS button on the floor between the two sticks.
         guide_x, guide_y = where("ps", "GUIDE")
         self.assertAlmostEqual(guide_x, REF.AXIS, places=4)
         self.assertGreater(guide_y, pad_y)
@@ -189,7 +153,7 @@ class PadModelTests(unittest.TestCase):
 
     @staticmethod
     def _within(point, ring) -> bool:
-        """Ray casting: is this point inside the shell silhouette?"""
+        """Use ray casting to test whether a point lies inside the shell."""
         x, y = point
         inside = False
         for index, (ax, ay) in enumerate(ring):
@@ -201,12 +165,7 @@ class PadModelTests(unittest.TestCase):
         return inside
 
     def test_elements_are_unique_and_stand_on_the_shell(self) -> None:
-        """Nothing floats beside the pad.
-
-        A bumper hanging half off the top edge, or a trigger out in the white
-        with nothing under it, is the thing that made these look wrong; every
-        footprint has to land inside the silhouette.
-        """
+        """Check control IDs and containment within the shell."""
         for model_id in MODEL_ORDER:
             model = MODELS[model_id]
             with self.subTest(model=model_id):
@@ -223,15 +182,7 @@ class PadModelTests(unittest.TestCase):
                         self.assertTrue(self._within(point, model.outline), lamp.light_id)
 
     def test_nothing_standing_on_the_shell_runs_into_anything_else(self) -> None:
-        """No two controls share any ground.
-
-        The footprints here are traced off the reference picture rather than
-        laid out on a grid, so the bounding boxes of two of them overlap all
-        the time -- a bumper band sweeps in under the trigger housing above
-        it without the two ever touching. What has to hold is the thing the
-        boxes were standing in for: the outlines themselves stay clear of
-        each other.
-        """
+        """Check intersections using actual outlines, including rotated controls."""
         for model_id in MODEL_ORDER:
             standing = [
                 element for element in MODELS[model_id].elements
@@ -247,13 +198,7 @@ class PadModelTests(unittest.TestCase):
                         )
 
     def test_each_d_pad_direction_sits_inside_its_own_cross(self) -> None:
-        """The four directions are regions of one moulding, not four caps.
-
-        A D-pad is a single cross with no seam to stand a separate cap on, so
-        the arms are never drawn on their own: the cross paints each limb in
-        the colour that limb's own count earns, clipped to its own outline.
-        That only works while every arm is a patch of the cross it belongs to.
-        """
+        """Check the four input regions against the shared D-pad outline."""
         for model_id in MODEL_ORDER:
             elements = MODELS[model_id].elements
             cross = [e for e in elements if e.kind == "cross"]
@@ -277,12 +222,7 @@ class PadModelTests(unittest.TestCase):
                 self.assertEqual(reported - shown, set())
 
     def test_every_counted_element_is_named(self) -> None:
-        """A count still has to be able to say which button it belongs to.
-
-        The pad draws no legends at the moment, but the summary cards and the
-        archived snapshots read these names, so a counted element without one
-        would report a number with nothing attached to it.
-        """
+        """Every counted control needs a label for summaries and snapshots."""
         for model_id in MODEL_ORDER:
             for element in MODELS[model_id].elements:
                 if not element.counted:
@@ -291,13 +231,7 @@ class PadModelTests(unittest.TestCase):
                     self.assertTrue(element.label)
 
     def test_the_traced_shapes_arrive_at_the_models_untouched(self) -> None:
-        """Every model carries the reference silhouette, exactly.
-
-        This is the whole point of ``pad_reference``: the shell, the shoulder
-        and the paddle on it are copies of the picture rather than impressions
-        of one, so they must reach the models with nothing done to them on the
-        way but the shift that carries the model to the origin.
-        """
+        """Compare each model's shell geometry with the measured outlines."""
         for model_id in MODEL_ORDER:
             model = MODELS[model_id]
             for name, drawn, traced in (
@@ -315,12 +249,7 @@ class PadModelTests(unittest.TestCase):
                         self.assertAlmostEqual(point[1] - source[1], dy, places=6)
 
     def test_the_shoulder_is_mirrored_and_so_is_everything_paired(self) -> None:
-        """The pad is symmetric about the line the picture is symmetric about.
-
-        The reference was drawn by hand and its halves differ by a couple of
-        pixels; the trace averages that out, and every pair placed here has to
-        keep the agreement rather than re-introduce the wobble.
-        """
+        """Check symmetry about the controller's vertical axis."""
         model = MODELS["xbox"]
         axis = REF.AXIS + (model.outline[0][0] - REF.BODY[0][0])
         by_id = {element.element_id: element for element in model.elements}
@@ -330,15 +259,12 @@ class PadModelTests(unittest.TestCase):
                 self.assertAlmostEqual(first.x + second.x, axis * 2, places=4)
                 self.assertAlmostEqual(first.y, second.y, places=4)
                 self.assertAlmostEqual(first.width, second.width, places=4)
-        # The right paddle is the left one reflected, point for point.
         for left, right in zip(model.paddles[0], model.paddles[1]):
             self.assertAlmostEqual(left[0] + right[0], axis * 2, places=4)
             self.assertAlmostEqual(left[1], right[1], places=4)
 
     def test_only_the_four_readout_bars_carry_a_number(self) -> None:
-        """The picture prints a count inside the triggers and bumpers, and
-        inside nothing else. Every other button is bare in the picture and
-        bare here too -- its count is hung beside it instead."""
+        """Only triggers and bumpers display counts inside the control."""
         for model_id in MODEL_ORDER:
             with self.subTest(model=model_id):
                 showing = {
@@ -349,15 +275,7 @@ class PadModelTests(unittest.TestCase):
                 self.assertEqual(showing, {"LT", "RT", "LB", "RB"})
 
     def test_the_only_count_a_pad_keeps_to_itself_is_the_guide_button(self) -> None:
-        """A count nothing shows is a count nobody has -- with one exception.
-
-        Every counted control has to put its number somewhere: the four bars
-        print theirs inside themselves and the rest hang theirs off a leader.
-        The guide button is the one the reference picture leaves unmarked, so
-        it is left unmarked here; it is also the one button on the pad nobody
-        presses to play. Anything else counting in silence is a mistake, and
-        so is a chip on something that is never reported.
-        """
+        """All counted controls except the central Guide button need a visible count."""
         for model_id in MODEL_ORDER:
             with self.subTest(model=model_id):
                 silent = set()
@@ -369,16 +287,8 @@ class PadModelTests(unittest.TestCase):
                 self.assertEqual(silent, {"GUIDE"}, model_id)
 
     def test_no_count_is_written_over_anything(self) -> None:
-        """The chips stand in bare shell, and share none of it.
-
-        Where each one goes was measured by eye against the reference
-        picture, which is exactly the kind of thing that stays right until
-        somebody moves a button. A chip is as wide as the number on it, so
-        the check is made at the width a long count needs rather than at
-        today's -- a pad played for a month writes 34.9K where a new one
-        writes 12.
-        """
-        long_count = 0.62      # what five characters take, in pad units
+        """Check for overlapping counters, controls and connectors."""
+        long_count = 0.62      # width of five characters in pad units
         height = 0.22
         for model_id in MODEL_ORDER:
             model = MODELS[model_id]
@@ -406,8 +316,7 @@ class PadModelTests(unittest.TestCase):
                         )
 
     def test_every_chip_is_on_the_pad_it_belongs_to(self) -> None:
-        """A number floating in the white beside the shell reads as a caption
-        for the whole pad rather than for the button it came off."""
+        """Keep counter bounds within the controller shell."""
         for model_id in MODEL_ORDER:
             model = MODELS[model_id]
             with self.subTest(model=model_id):
@@ -422,12 +331,7 @@ class PadModelTests(unittest.TestCase):
                     )
 
     def test_each_stick_is_three_circles_that_sit_low_in_its_own_well(self) -> None:
-        """A stick points at the viewer, so its cap projects below its well.
-
-        The three circles never share a centre -- that offset is the only
-        place the picture admits to having a camera position at all -- and the
-        cap has to stay inside the mouth of the well it stands in.
-        """
+        """Check the vertical offsets of the well, flange and cap."""
         for model_id in MODEL_ORDER:
             for element in MODELS[model_id].elements:
                 if element.kind != "stick":
@@ -459,7 +363,7 @@ class GamepadHookTests(unittest.TestCase):
         pad.wButtons = 0x1000 | 0x0100          # A and the left bumper
         self.hook._apply(pad)
         self.assertEqual(sorted(self.pressed), ["FACE_DOWN", "LB"])
-        self.hook._apply(pad)                   # still held: still one press
+        self.hook._apply(pad)                   # holding a button adds no presses
         self.assertEqual(sorted(self.pressed), ["FACE_DOWN", "LB"])
         pad.wButtons = 0x0100
         self.hook._apply(pad)
@@ -467,13 +371,13 @@ class GamepadHookTests(unittest.TestCase):
 
     def test_a_trigger_takes_a_firmer_pull_than_it_takes_to_stay_down(self) -> None:
         pad = XINPUT_GAMEPAD()
-        pad.bRightTrigger = 30                  # past release, short of press
+        pad.bRightTrigger = 30                  # between release and press thresholds
         self.hook._apply(pad)
         self.assertEqual(self.pressed, [])
         pad.bRightTrigger = 200
         self.hook._apply(pad)
         self.assertEqual(self.pressed, ["RT"])
-        pad.bRightTrigger = 30                  # eased off, but still held
+        pad.bRightTrigger = 30                  # above release threshold
         self.hook._apply(pad)
         self.assertEqual(self.released, [])
         pad.bRightTrigger = 0
@@ -512,7 +416,7 @@ class HookMappingTests(unittest.TestCase):
 
 
 class TemporaryDataDir:
-    """Point storage at a scratch folder for the length of a test."""
+    """Isolate the test's stats, settings and snapshots."""
 
     def __enter__(self) -> Path:
         self._temporary = tempfile.TemporaryDirectory()
@@ -530,14 +434,7 @@ class TemporaryDataDir:
 
 class SettingsTests(unittest.TestCase):
     def test_the_first_start_is_the_only_one_that_decides_anything(self) -> None:
-        """What KeyPulse is out of the box, and how long it gets to say so.
-
-        The lighting starts off and travels in the file like any other
-        setting. Starting with Windows is not in the file at all -- it is a
-        registry entry -- so `first_run` is what keeps that decision to the
-        one start it belongs to: the file is written there and then, and a
-        user who switches it off afterwards does not find it back on.
-        """
+        """Verify first-run defaults and persistence of the user's choices."""
         with TemporaryDataDir():
             settings = storage.SettingsStore()
             self.assertTrue(settings.first_run)
@@ -579,7 +476,6 @@ class StorageTests(unittest.TestCase):
             stats.record("ENTER")
 
             path = stats.archive({"ENTER": "Enter"})
-            # Each device files into its own folder under snapshots/.
             self.assertEqual(
                 path.parent, directory / storage.SNAPSHOT_DIR_NAME / "keyboard"
             )
@@ -587,7 +483,7 @@ class StorageTests(unittest.TestCase):
             self.assertEqual(snapshot["total_keystrokes"], 6)
             self.assertEqual(snapshot["distinct_keys"], 2)
             self.assertEqual(snapshot["keys"]["A"], 5)
-            # Busiest key first, and key ids carry their on-screen label.
+            # Rankings preserve display labels and sort by descending count.
             self.assertEqual(snapshot["ranking"][0], {"key": "A", "label": "A", "count": 5})
             self.assertEqual(snapshot["ranking"][1]["label"], "Enter")
 
@@ -597,10 +493,9 @@ class StorageTests(unittest.TestCase):
             self.assertEqual(stats.today_total, 0)
             self.assertIsNone(stats.favorite)
             self.assertEqual(storage.StatsStore.load().total, 0)
-            # The archive outlives the reset that produced it.
             self.assertTrue(path.exists())
 
-            # A second reset in the same second must not overwrite the first.
+            # Consecutive resets can share a timestamp.
             stats.record("B")
             self.assertNotEqual(stats.archive().name, path.name)
 
@@ -613,7 +508,7 @@ class DeviceStatsTests(unittest.TestCase):
             keyboard.record("A")
             keyboard.record("A")
             gamepad.record("FACE_DOWN")
-            # Both write the same file, so neither may take the other with it.
+            # Both stores write to stats.json.
             keyboard.save()
             gamepad.save()
             keyboard.save(force=True)
@@ -650,12 +545,7 @@ class DeviceStatsTests(unittest.TestCase):
 
 
 class OrphanedArchiveTests(unittest.TestCase):
-    """Runs filed while KeyPulse kept its files somewhere else still count.
-
-    The folder moved once, and the gallery went blank with it: the pictures
-    were on disk the whole time, just not where the wall was looking. These
-    cover the way back.
-    """
+    """Test snapshot imports from legacy data directories."""
 
     def test_runs_left_in_an_older_folder_are_brought_home(self) -> None:
         with TemporaryDataDir() as home:
@@ -668,7 +558,7 @@ class OrphanedArchiveTests(unittest.TestCase):
                     encoding="utf-8",
                 )
                 run.with_suffix(".png").write_bytes(b"not really a picture")
-                # Anything that is not a run KeyPulse filed stays where it is.
+                # Ignore unrelated JSON files.
                 (older / "keypulse-notes.json").write_text("{}", encoding="utf-8")
                 (older / "Test.json").write_text(
                     json.dumps({"kind": "reset_snapshot"}), encoding="utf-8"
@@ -676,18 +566,16 @@ class OrphanedArchiveTests(unittest.TestCase):
 
                 adopted = storage.adopt_orphaned_snapshots([Path(raw)])
                 self.assertEqual([path.name for path in adopted], [run.name])
-                # An archive that names no device was filed by the keyboard,
-                # since it is the only device the build that wrote it counted.
+                # Snapshots that predate controller support omit the device ID.
                 archive = home / storage.SNAPSHOT_DIR_NAME
                 brought = archive / "keyboard" / run.name
                 self.assertTrue(brought.exists())
                 self.assertTrue(brought.with_suffix(".png").exists())
                 self.assertFalse((archive / "keyboard" / "Test.json").exists())
-                # The original is copied, never moved out from under whoever
-                # else might still be reading it.
+                # Migration must leave the original intact.
                 self.assertTrue(run.exists())
 
-                # Running again adopts nothing and overwrites nothing.
+                # A second migration must leave existing files unchanged.
                 brought.write_text("edited", encoding="utf-8")
                 self.assertEqual(storage.adopt_orphaned_snapshots([Path(raw)]), [])
                 self.assertEqual(brought.read_text(encoding="utf-8"), "edited")
@@ -695,27 +583,17 @@ class OrphanedArchiveTests(unittest.TestCase):
     def test_the_folder_in_use_is_never_searched_as_an_older_one(self) -> None:
         with TemporaryDataDir() as home:
             self.assertNotIn(home.resolve(), storage.legacy_data_dirs())
-            # ...and every candidate is absolute, so none of them can follow
-            # the working directory around the way the first ones did.
+            # Absolute paths remain valid if the working directory changes.
             for folder in storage.legacy_data_dirs():
                 self.assertTrue(folder.is_absolute())
 
     def test_deleting_a_run_deletes_the_copy_an_older_folder_holds(self) -> None:
-        """Taking an exhibit down has to take it down for good.
-
-        Every start copies runs out of the folders older builds used, so a run
-        the wall shows can have a twin sitting in one of them. Deleting the
-        copy the wall happened to read and leaving the twin is not a deletion:
-        the next start adopts the twin straight back and the exhibit the user
-        deleted is hanging there again.
-        """
+        """Deleting all copies prevents a later import from restoring the snapshot."""
         with TemporaryDataDir() as home:
             with tempfile.TemporaryDirectory() as raw:
                 older = Path(raw)
                 name = "keypulse-2026-08-30_194607"
-                # One in the folder the current build writes, one lying loose
-                # in the archive the way every build before the device folders
-                # wrote: a deletion has to reach both.
+                # Cover current device folders and the legacy flat archive.
                 live_folder = home / storage.SNAPSHOT_DIR_NAME / "keyboard"
                 loose_folder = older / storage.SNAPSHOT_DIR_NAME
                 for folder in (live_folder, loose_folder):
@@ -735,35 +613,22 @@ class OrphanedArchiveTests(unittest.TestCase):
                         for suffix in (".json", ".png"):
                             leftover = folder / f"{name}{suffix}"
                             self.assertFalse(leftover.exists(), leftover)
-                    # ...so there is nothing left for the next start to adopt.
                     self.assertEqual(storage.adopt_orphaned_snapshots([older]), [])
-                    # Deleting one that is already gone is not a failure.
+                    # Missing files are harmless.
                     self.assertEqual(storage.remove_snapshot(live), [])
                 finally:
                     storage._home_candidates = saved
 
     def test_the_home_is_the_folder_the_program_sits_in(self) -> None:
-        """Everything lands beside KeyPulse.exe, not in a folder of its own.
-
-        An early build filed the counts and the whole archive into D:/KeyPulse
-        whatever machine it was run on and wherever the program had been put,
-        which is a folder nobody handed a copy of KeyPulse would think to look
-        in -- and one that does not go away when the program does.
-        """
+        """Writable program directories take precedence over legacy paths."""
         self.assertEqual(storage._choose_home(), storage._program_dir())
         self.assertTrue(storage._choose_home().is_absolute())
         self.assertEqual(storage._choose_home(), storage._choose_home())
-        # ...and the folder it used to file into is still searched, so an
-        # upgrade finds what the old build left behind there.
+        # Keep the previous data directory in the migration search path.
         self.assertIn(Path("D:/") / storage.APP_NAME, storage._home_candidates())
 
     def test_the_counts_come_home_from_an_older_folder_too(self) -> None:
-        """A run's files can be copied one by one. stats.json cannot.
-
-        It is one live file, so there is nothing to merge and only one
-        question: which copy was written last. Bringing that one across is
-        what stops the first start on a new build looking like a wipe.
-        """
+        """Import newer state files and preserve newer local changes."""
         with TemporaryDataDir() as home:
             with tempfile.TemporaryDirectory() as raw:
                 older = Path(raw)
@@ -780,8 +645,6 @@ class OrphanedArchiveTests(unittest.TestCase):
                     brought = json.loads(storage.STATS_PATH.read_text(encoding="utf-8"))
                     self.assertEqual(brought["total_keystrokes"], 4419)
 
-                    # What is home already and newer stays: counting since the
-                    # move is not thrown away by the folder it moved out of.
                     stats = storage.StatsStore()
                     stats.record("A")
                     stats.save()
@@ -792,7 +655,7 @@ class OrphanedArchiveTests(unittest.TestCase):
 
 
 class DeviceFolderTests(unittest.TestCase):
-    """One folder per device inside snapshots/, and the way into them."""
+    """Test per-device archive paths and migration from a flat directory."""
 
     def _write_run(self, folder: Path, name: str, device: str | None) -> Path:
         folder.mkdir(parents=True, exist_ok=True)
@@ -814,23 +677,19 @@ class DeviceFolderTests(unittest.TestCase):
             gamepad.record("FACE_DOWN")
             self.assertEqual(keyboard.archive({}, moment).parent, archive / "keyboard")
             self.assertEqual(gamepad.archive({}, moment).parent, archive / "gamepad")
-            # The names are English, whatever the window is speaking.
+            # Folder names remain stable across languages.
             self.assertEqual(
                 sorted(path.name for path in archive.iterdir()), ["gamepad", "keyboard"]
             )
 
     def test_runs_lying_loose_in_the_archive_are_filed_by_device(self) -> None:
-        """Every build before the folders wrote one heap. It gets sorted.
-
-        The device is written inside each run, so nothing has to be guessed;
-        a run from before there was a pad names none and is the keyboard's.
-        """
+        """Classify legacy snapshots by the device ID in their JSON."""
         with TemporaryDataDir() as home:
             archive = home / storage.SNAPSHOT_DIR_NAME
             self._write_run(archive, "keypulse-2026-08-30_194607", None)
             self._write_run(archive, "keypulse-2026-09-01_120000", storage.KEYBOARD_DEVICE)
             self._write_run(archive, "keypulse-gamepad-2026-09-02_040701", storage.GAMEPAD_DEVICE)
-            # Anything that is not a run KeyPulse filed stays where it is.
+            # Ignore unrelated files.
             (archive / "keypulse-notes.json").write_text("{}", encoding="utf-8")
 
             filed = storage.file_loose_runs()
@@ -838,13 +697,12 @@ class DeviceFolderTests(unittest.TestCase):
                 sorted(path.parent.name for path in filed), ["gamepad", "keyboard", "keyboard"]
             )
             for path in filed:
-                # The counts and the picture move as one piece, or not at all.
+                # Move the image and JSON together.
                 self.assertTrue(path.exists())
                 self.assertTrue(path.with_suffix(".png").exists())
                 self.assertFalse((archive / path.name).exists())
                 self.assertFalse((archive / f"{path.stem}.png").exists())
             self.assertTrue((archive / "keypulse-notes.json").exists())
-            # Running again moves nothing: there is nothing loose left.
             self.assertEqual(storage.file_loose_runs(), [])
 
     def test_a_name_already_taken_below_is_left_where_it_is(self) -> None:

@@ -23,7 +23,7 @@ from ui import MainWindow, render_snapshot_image
 
 
 class TemporaryDataDir:
-    """Point storage -- and so the gallery -- at a scratch folder."""
+    """Use a temporary data directory for gallery tests."""
 
     def __enter__(self) -> Path:
         self._temporary = tempfile.TemporaryDirectory()
@@ -40,12 +40,7 @@ class TemporaryDataDir:
 
 
 class AnswerTheBox:
-    """Answer whatever modal box opens next by clicking one of its roles.
-
-    REMOVE asks before it deletes, so the only way to reach the deletion in a
-    test is to answer the question. Patching exec rather than driving the
-    dialog keeps the test off the event loop and out of the window manager.
-    """
+    """Click the requested button in the next modal dialog from the Qt event loop."""
 
     def __init__(self, role) -> None:
         self.role = role
@@ -69,7 +64,7 @@ class AnswerTheBox:
 
 
 def file_a_run(device: str, layout: str, key: str, presses: int, when: datetime) -> Path:
-    """Archive a run the way the window does, picture and all."""
+    """Create a matching JSON and PNG snapshot pair."""
     stats = StatsStore(device=device)
     for _ in range(presses):
         stats.record(key)
@@ -82,9 +77,7 @@ def file_a_run(device: str, layout: str, key: str, presses: int, when: datetime)
 class SnapshotTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls) -> None:
-        # file_a_run paints a picture for every run it files, and Qt aborts
-        # the process outright rather than raising if it is asked to paint
-        # one before an application exists.
+        # Qt requires an application before rendering the first snapshot.
         cls.app = QApplication.instance() or QApplication([])
 
     def test_a_run_carries_both_ends_of_its_own_clock(self) -> None:
@@ -95,7 +88,7 @@ class SnapshotTests(unittest.TestCase):
             self.assertIsNotNone(stats.started_at)
             started = stats.started_at
             stats.save()
-            # The clock survives a restart...
+            # The start time must survive a restart.
             self.assertEqual(StatsStore.load().started_at, started)
 
             moment = datetime(2026, 8, 30, 13, 42, 5)
@@ -103,7 +96,7 @@ class SnapshotTests(unittest.TestCase):
             self.assertEqual(payload["started_at"], started)
             self.assertEqual(payload["archived_at"], moment.isoformat(timespec="seconds"))
 
-            # ...and the next run starts its own, rather than inheriting one.
+            # Reset clears the start time.
             stats.reset()
             self.assertIsNone(stats.started_at)
             self.assertIsNone(StatsStore.load().started_at)
@@ -118,8 +111,6 @@ class SnapshotTests(unittest.TestCase):
             walls = read_snapshots()
             board = walls[KEYBOARD_DEVICE]
             self.assertEqual(len(board), 3)
-            # The first run filed is the first print in the album, and the
-            # newest one lands after the others rather than ahead of them.
             self.assertEqual([piece.number for piece in board], [1, 2, 3])
             self.assertEqual(board[0].archived_at, base)
             self.assertEqual(board[0].total, 10)
@@ -128,7 +119,7 @@ class SnapshotTests(unittest.TestCase):
             self.assertEqual(board[0].date_text, "2026-08-20")
             self.assertIsNotNone(board[0].image_path)
             self.assertGreater(board[0].ratio, 1.0)
-            # A run belongs to one wall only, and the pad's is numbered apart.
+            # Number snapshots separately for each device.
             pad = walls[GAMEPAD_DEVICE]
             self.assertEqual([piece.number for piece in pad], [1])
             self.assertEqual(pad[0].device, GAMEPAD_DEVICE)
@@ -154,7 +145,7 @@ class SnapshotTests(unittest.TestCase):
             )
             piece = Snapshot.read(path)
             assert piece is not None
-            # No device and no start: the keyboard wall, dated by its first day.
+            # Legacy files have no device ID or start timestamp.
             self.assertEqual(piece.device, KEYBOARD_DEVICE)
             self.assertTrue(piece.start_is_day_only)
             self.assertEqual(piece.started_at, datetime(2026, 8, 26))
@@ -162,12 +153,7 @@ class SnapshotTests(unittest.TestCase):
             self.assertEqual(piece.distinct, 1)
 
     def test_a_run_hangs_from_its_device_folder_or_from_beside_it(self) -> None:
-        """The wall reads the device folders and the archive around them.
-
-        Runs filed by this build are in a folder per device. A run filed by
-        any build before them is lying loose in the archive, and is still a
-        run: it hangs on the wall whether or not it was ever moved down.
-        """
+        """Load both archive formats and suppress duplicate filenames."""
         with TemporaryDataDir() as directory:
             filed = file_a_run(KEYBOARD_DEVICE, "tkl", "A", 4, datetime(2026, 9, 1, 12, 0))
             self.assertEqual(filed.parent.name, "keyboard")
@@ -186,7 +172,6 @@ class SnapshotTests(unittest.TestCase):
             hung = read_snapshots()[KEYBOARD_DEVICE]
             self.assertEqual([piece.json_path.name for piece in hung], [loose.name, filed.name])
 
-            # ...and once it is filed down it is hung once, not twice.
             storage.file_loose_runs()
             hung = read_snapshots()[KEYBOARD_DEVICE]
             self.assertEqual([piece.json_path.name for piece in hung], [loose.name, filed.name])
@@ -226,7 +211,6 @@ class GalleryPageTests(unittest.TestCase):
 
             window.gallery.show_device(KEYBOARD_DEVICE)
             self.assertEqual(window.gallery.cards[0].snapshot.total, 5)
-            # ...and the monitor is exactly where it was left.
             window._show_page("monitor")
             self.assertIs(window.pages.currentWidget(), window.live_page)
             window.quitting = True
@@ -245,7 +229,6 @@ class GalleryPageTests(unittest.TestCase):
             window.gallery.invalidate(path)
             window._show_page("gallery")
             self.assertEqual(len(window.gallery.cards), 1)
-            # The run just filed is the one the wall scrolls to.
             self.assertTrue(window.gallery.cards[0].fresh)
             window.quitting = True
             window.close()
@@ -264,13 +247,7 @@ class GalleryPageTests(unittest.TestCase):
             )
 
     def test_a_print_is_mounted_with_its_label_below_the_picture(self) -> None:
-        """Even board at the sides and the head, a deeper one at the foot.
-
-        The foot is where the day and the size of the run are written, which
-        is the whole reason a print is taller than the picture in it: the
-        label sits under the mat the way it does on a mounted photograph,
-        rather than on top of the picture it is labelling.
-        """
+        """Reserve room for the date and count below the thumbnail."""
         with TemporaryDataDir():
             path = file_a_run(KEYBOARD_DEVICE, "tkl", "A", 6, datetime(2026, 8, 30, 12, 0))
             piece = Snapshot.read(path)
@@ -291,14 +268,13 @@ class GalleryPageTests(unittest.TestCase):
             QTest.mouseClick(card, Qt.MouseButton.LeftButton, pos=card.rect().center())
             self.assertEqual(window.gallery.stack.currentIndex(), 1)
             self.assertIs(window.gallery.detail.snapshot, card.snapshot)
-            # Esc hangs it back up.
             QTest.keyClick(window.gallery, Qt.Key.Key_Escape)
             self.assertEqual(window.gallery.stack.currentIndex(), 0)
             window.quitting = True
             window.close()
 
     def test_the_album_starts_in_the_top_left_and_fills_to_the_right(self) -> None:
-        """Print one takes the corner; the next goes beside it, then below."""
+        """Check the grid origin, spacing and wrap order."""
         with TemporaryDataDir():
             base = datetime(2026, 8, 1, 9, 0)
             for day in range(7):
@@ -310,16 +286,12 @@ class GalleryPageTests(unittest.TestCase):
             self.app.processEvents()
             cards = window.gallery.cards
             self.assertEqual(len(cards), 7)
-            # The oldest run is the one in the corner...
             self.assertEqual(cards[0].snapshot.number, 1)
             corner = min(card.x() for card in cards), min(card.y() for card in cards)
             self.assertEqual((cards[0].x(), cards[0].y()), corner)
-            # ...the next one sits to its right, on the same line...
             self.assertEqual(cards[1].y(), cards[0].y())
             self.assertGreater(cards[1].x(), cards[0].x())
-            # ...every print is cut to the same size...
             self.assertEqual({card.size() for card in cards}, {cards[0].size()})
-            # ...and the row wraps rather than running off the wall.
             rows = sorted({card.y() for card in cards})
             self.assertGreater(len(rows), 1)
             first_row = [card for card in cards if card.y() == rows[0]]
@@ -345,10 +317,8 @@ class GalleryPageTests(unittest.TestCase):
                 wall = window.gallery.wall.width()
                 self.assertGreater(card.width(), 240)
                 self.assertLess(card.width(), wall * 0.62)
-                # The mat is cut to the shape of the picture in it, so the
-                # picture is never swimming in white. The board around the mat
-                # is a mount rather than slack, which is why the shape is
-                # measured at the opening and not at the edge of the print.
+                # The frame should fit the image aspect ratio without excess
+                # padding.
                 opening = (card.width() - gallery.PRINT_BORDER * 2) / (
                     card.height() - gallery.PRINT_BORDER - gallery.PRINT_FOOT
                 )
@@ -368,7 +338,7 @@ class GalleryPageTests(unittest.TestCase):
             self.assertEqual(len(window.gallery.cards), 12)
             wall = window.gallery.wall
             self.assertGreater(wall.minimumHeight(), window.gallery.scroll.viewport().height())
-            # Every card is inside the wall it hangs on, none stacked at zero.
+            # Cards must have distinct positions inside the grid.
             spots = {(card.x(), card.y()) for card in window.gallery.cards}
             self.assertEqual(len(spots), 12)
             for card in window.gallery.cards:
@@ -377,14 +347,7 @@ class GalleryPageTests(unittest.TestCase):
             window.close()
 
     def test_an_empty_wall_says_so_in_the_middle_of_the_card(self) -> None:
-        """The notice has to be stretched over the whole wall, not left small.
-
-        The page is filled in before it is brought to the front, so the wall
-        is still at its build size when the notice goes up and only grows to
-        the width of the card afterwards. Missing that resize left the notice
-        parked in the top left corner of an otherwise blank card, which reads
-        as the gallery having failed to open rather than as an empty wall.
-        """
+        """Check the empty-state overlay before and after resize and device changes."""
         with TemporaryDataDir():
             window = self._window()
             window.resize(1280, 800)
@@ -397,11 +360,9 @@ class GalleryPageTests(unittest.TestCase):
             self.assertTrue(notice.isVisible())
             self.assertEqual(notice.size(), wall.size())
             self.assertGreater(wall.width(), 600)
-            # And it keeps up when the window is resized under it.
             window.resize(1420, 900)
             self.app.processEvents()
             self.assertEqual(notice.size(), wall.size())
-            # Switching walls leaves the notice covering the new one too.
             window.gallery.show_device(GAMEPAD_DEVICE)
             self.app.processEvents()
             self.assertEqual(notice.size(), wall.size())
@@ -423,12 +384,7 @@ class GalleryPageTests(unittest.TestCase):
             window.close()
 
     def test_taking_an_exhibit_down_removes_both_of_its_files(self) -> None:
-        """REMOVE means the disk, not just the wall.
-
-        This used to delete the two files itself and only check that the wall
-        noticed, which left the button that is supposed to delete them never
-        actually run by anything.
-        """
+        """Confirming removal must delete both files as well as the gallery entry."""
         with TemporaryDataDir():
             path = file_a_run(KEYBOARD_DEVICE, "tkl", "A", 6, datetime(2026, 8, 30, 12, 0))
             picture = path.with_suffix(".png")
@@ -467,7 +423,7 @@ class GalleryPageTests(unittest.TestCase):
 
 
     def test_show_file_asks_explorer_for_the_file_not_the_folder(self) -> None:
-        """SHOW FILE has to select the file, or it is the FOLDER button twice."""
+        """Show File must select the file in Explorer."""
         with TemporaryDataDir():
             path = file_a_run(KEYBOARD_DEVICE, "tkl", "A", 6, datetime(2026, 8, 30, 12, 0))
             window = self._window()
@@ -484,8 +440,8 @@ class GalleryPageTests(unittest.TestCase):
 
             if sys.platform == "win32":
                 self.assertEqual(len(asked), 1)
-                # One token, quoted: Explorer reads /select, and the path as a
-                # single argument, and a path with a space in it must survive.
+                # Explorer requires a quoted path immediately after /select, even
+                # with spaces.
                 self.assertIn(f'/select,"{path}"', asked[0])
             window.quitting = True
             window.close()
